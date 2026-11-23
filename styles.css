@@ -1268,3 +1268,93 @@
 .cgpt-bm-toast.is-success {
   border-left: 3px solid var(--cgpt-bm-ok);
 }
+
+
+/* ============================================================
+   BULK SELECT FEATURE — This Chat scope
+   ============================================================ */
+
+/* Bulk action bar (shown when bulk-select mode is active) */
+#cgpt-bm-root .cgpt-bm-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--cgpt-bm-border);
+  background: var(--cgpt-bm-accent-soft);
+  flex-shrink: 0;
+}
+
+#cgpt-bm-root .cgpt-bm-bulk-bar[hidden] {
+  display: none;
+}
+
+#cgpt-bm-root .cgpt-bm-bulk-count {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--cgpt-bm-accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#cgpt-bm-root .cgpt-bm-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+/* Accent variant for the "Add to collection" text button */
+#cgpt-bm-root .cgpt-bm-text-btn-accent {
+  color: var(--cgpt-bm-accent);
+  font-weight: 600;
+}
+
+#cgpt-bm-root .cgpt-bm-text-btn-accent:hover:not(:disabled) {
+  background: var(--cgpt-bm-accent-soft);
+}
+
+#cgpt-bm-root .cgpt-bm-text-btn-accent:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---- Per-item checkbox ---- */
+
+/* Wrapper sits as flex sibling before the item body */
+#cgpt-bm-root .cgpt-bm-item-cb-wrap {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  cursor: pointer;
+  padding-top: 4px;
+}
+
+/* Show the checkbox only when bulk mode is active */
+#cgpt-bm-root .cgpt-bm-item.is-selectable .cgpt-bm-item-cb-wrap {
+  display: flex;
+}
+
+#cgpt-bm-root .cgpt-bm-item-cb {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--cgpt-bm-accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Selected state highlight */
+#cgpt-bm-root .cgpt-bm-item.is-bulk-selected {
+  background: var(--cgpt-bm-accent-soft);
+  border-left: 2px solid var(--cgpt-bm-accent);
+}
+
+/* Adjust item layout when checkbox is visible */
+#cgpt-bm-root .cgpt-bm-item.is-selectable {
+  display: flex;
+  align-items: flex-start;
+  cursor: default;
+}

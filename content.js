@@ -225,6 +225,15 @@
           <button type="button" class="cgpt-bm-text-btn" data-action="rename-collection" hidden>Rename</button>
           <button type="button" class="cgpt-bm-text-btn is-danger" data-action="delete-collection" hidden>Delete collection</button>
           <button type="button" class="cgpt-bm-text-btn" data-action="group" aria-pressed="false" title="Group the list by chat" hidden>Group by chat</button>
+          <button type="button" class="cgpt-bm-text-btn" data-action="bulk-select" title="Select multiple bookmarks to add to a collection" hidden>Select</button>
+        </div>
+      </div>
+      <div class="cgpt-bm-bulk-bar" aria-live="polite" hidden>
+        <span class="cgpt-bm-bulk-count"></span>
+        <div class="cgpt-bm-bulk-actions">
+          <button type="button" class="cgpt-bm-text-btn" data-action="bulk-select-all">Select all</button>
+          <button type="button" class="cgpt-bm-text-btn cgpt-bm-text-btn-accent" data-action="bulk-assign" disabled>Add to collection</button>
+          <button type="button" class="cgpt-bm-text-btn is-danger" data-action="bulk-cancel">Cancel</button>
         </div>
       </div>
       <div class="cgpt-bm-sidebar-list" id="cgpt-bm-list"></div>
@@ -269,6 +278,8 @@
     groupBtnEl = sidebarEl.querySelector('[data-action="group"]');
     renameColBtnEl = sidebarEl.querySelector('[data-action="rename-collection"]');
     deleteColBtnEl = sidebarEl.querySelector('[data-action="delete-collection"]');
+    bulkBarEl = sidebarEl.querySelector('.cgpt-bm-bulk-bar');
+    bulkSelectBtn = sidebarEl.querySelector('[data-action="bulk-select"]');
     healthRowEl = sidebarEl.querySelector('.cgpt-bm-health-row');
     menuEl = sidebarEl.querySelector('.cgpt-bm-menu');
     panelEl = sidebarEl.querySelector('.cgpt-bm-panel');
@@ -276,6 +287,14 @@
     sidebarEl.querySelector('.cgpt-bm-close-btn').addEventListener('click', () => toggleSidebar(false));
     scopeCurrentBtn.addEventListener('click', () => setSidebarScope('current'));
     scopeAllBtn.addEventListener('click', () => setSidebarScope('all'));
+
+    // Bulk-select toolbar wiring
+    if (bulkSelectBtn) bulkSelectBtn.addEventListener('click', () => enterBulkSelectMode());
+    if (bulkBarEl) {
+      bulkBarEl.querySelector('[data-action="bulk-select-all"]').addEventListener('click', () => selectAllBulk());
+      bulkBarEl.querySelector('[data-action="bulk-cancel"]').addEventListener('click', () => exitBulkSelectMode());
+      bulkBarEl.querySelector('[data-action="bulk-assign"]').addEventListener('click', (e) => openBulkCollectionPopover(e.currentTarget));
+    }
 
     // Search (in memory only: typing never touches storage)
     searchInputEl.addEventListener('input', () => {
@@ -711,11 +730,181 @@
   const collapsedGroups = new Set();
   const RENDER_CAP = 200; // very long lists render the newest 200 first; "Show all" renders the rest
 
+  // ---- bulk-selection state (This Chat scope only) --------------------------------------------
+  let bulkSelectMode = false;
+  const bulkSelectionIds = new Set();
+  let bulkBarEl = null;
+  let bulkSelectBtn = null; // the "Select" button in the toolbar
+
   const errText = (err) => (err && err.message ? err.message : String(err));
+
+  // ---- bulk-select logic (This Chat scope only) -----------------------------------------------
+
+  function updateBulkBar() {
+    if (!bulkBarEl) return;
+    const count = bulkSelectionIds.size;
+    const countEl = bulkBarEl.querySelector('.cgpt-bm-bulk-count');
+    if (countEl) countEl.textContent = count === 0 ? 'None selected' : `${count} selected`;
+    const assignBtn = bulkBarEl.querySelector('[data-action="bulk-assign"]');
+    if (assignBtn) assignBtn.disabled = count === 0;
+  }
+
+  function enterBulkSelectMode() {
+    bulkSelectMode = true;
+    bulkSelectionIds.clear();
+    if (bulkBarEl) bulkBarEl.hidden = false;
+    if (bulkSelectBtn) bulkSelectBtn.hidden = true;
+    updateBulkBar();
+    // Re-render list so checkboxes appear
+    renderBookmarkItems();
+  }
+
+  function exitBulkSelectMode() {
+    bulkSelectMode = false;
+    bulkSelectionIds.clear();
+    if (bulkBarEl) bulkBarEl.hidden = true;
+    if (bulkSelectBtn) bulkSelectBtn.hidden = (sidebarScope !== 'current');
+    closeFloating();
+    renderBookmarkItems();
+  }
+
+  function toggleBulkItem(bookmarkId, itemEl) {
+    if (bulkSelectionIds.has(bookmarkId)) {
+      bulkSelectionIds.delete(bookmarkId);
+      itemEl.classList.remove('is-bulk-selected');
+      const cb = itemEl.querySelector('.cgpt-bm-item-cb');
+      if (cb) cb.checked = false;
+    } else {
+      bulkSelectionIds.add(bookmarkId);
+      itemEl.classList.add('is-bulk-selected');
+      const cb = itemEl.querySelector('.cgpt-bm-item-cb');
+      if (cb) cb.checked = true;
+    }
+    updateBulkBar();
+  }
+
+  function selectAllBulk() {
+    // Collect every rendered .cgpt-bm-item in the list
+    const items = bookmarkListEl ? bookmarkListEl.querySelectorAll('.cgpt-bm-item[data-bulk-id]') : [];
+    items.forEach((el) => {
+      const id = el.dataset.bulkId;
+      if (id) {
+        bulkSelectionIds.add(id);
+        el.classList.add('is-bulk-selected');
+        const cb = el.querySelector('.cgpt-bm-item-cb');
+        if (cb) cb.checked = true;
+      }
+    });
+    updateBulkBar();
+  }
+
+  function openBulkCollectionPopover(triggerBtn) {
+    if (bulkSelectionIds.size === 0) return;
+    closeFloating();
+
+    const popover = document.createElement('div');
+    popover.className = 'cgpt-bm-popover';
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', 'Add selected bookmarks to collection');
+    popover.setAttribute('data-cgpt-bm-ui', 'true');
+    popover.dataset.bulkPopover = 'true';
+
+    const title = document.createElement('div');
+    title.className = 'cgpt-bm-popover-title';
+    title.textContent = `Add ${bulkSelectionIds.size} bookmark${bulkSelectionIds.size === 1 ? '' : 's'} to…`;
+
+    const list = document.createElement('div');
+    list.className = 'cgpt-bm-popover-list';
+
+    const newRow = document.createElement('div');
+    newRow.className = 'cgpt-bm-popover-new';
+    const newInput = document.createElement('input');
+    newInput.type = 'text';
+    newInput.className = 'cgpt-bm-chip-input';
+    newInput.maxLength = 40;
+    newInput.placeholder = 'New collection';
+    newInput.setAttribute('aria-label', 'New collection name');
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.className = 'cgpt-bm-btn cgpt-bm-btn-primary is-small';
+    newBtn.textContent = 'Create & add';
+    newRow.append(newInput, newBtn);
+
+    popover.append(title, list, newRow);
+
+    const drawBulkRows = () => {
+      list.innerHTML = '';
+      const cols = libraryCache.collections;
+      if (cols.length === 0) {
+        const hint = document.createElement('div');
+        hint.className = 'cgpt-bm-popover-hint';
+        hint.textContent = 'No collections yet. Create one below.';
+        list.appendChild(hint);
+        return;
+      }
+      for (const col of cols) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'cgpt-bm-popover-row';
+        const name = document.createElement('span');
+        name.className = 'cgpt-bm-popover-name';
+        name.textContent = col.name;
+        row.appendChild(name);
+        row.addEventListener('click', () => bulkAddToCollection(col.id, col.name));
+        list.appendChild(row);
+      }
+    };
+
+    const createAndBulkAdd = async () => {
+      const name = newInput.value;
+      if (!name.trim()) return;
+      try {
+        const { collection } = await createCollection(name);
+        await bulkAddToCollection(collection.id, collection.name);
+      } catch (err) {
+        showToast(errText(err), 'warning', 4500);
+      }
+    };
+    newBtn.addEventListener('click', createAndBulkAdd);
+    newInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); createAndBulkAdd(); } });
+
+    drawBulkRows();
+    sidebarEl.appendChild(popover);
+    floatingPopoverEl = popover;
+
+    // Position relative to the trigger button
+    const sidebarRect = sidebarEl.getBoundingClientRect();
+    const btnRect = triggerBtn.getBoundingClientRect();
+    const width = popover.offsetWidth || 240;
+    let left = btnRect.right - sidebarRect.left - width;
+    left = Math.max(8, Math.min(left, sidebarRect.width - width - 8));
+    let top = btnRect.bottom - sidebarRect.top + 6;
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+  }
+
+  async function bulkAddToCollection(collectionId, collectionName) {
+    closeFloating();
+    const ids = [...bulkSelectionIds];
+    if (ids.length === 0) return;
+    try {
+      for (const bmId of ids) {
+        await addToCollection(collectionId, bmId);
+      }
+      await refreshBookmarkList();
+      showToast(`Added ${ids.length} bookmark${ids.length === 1 ? '' : 's'} to "${collectionName}".`, 'success', 3500);
+      exitBulkSelectMode();
+    } catch (err) {
+      showToast('Could not add to collection: ' + errText(err), 'warning', 4500);
+      await refreshBookmarkList();
+    }
+  }
 
   function setSidebarScope(scope) {
     sidebarScope = scope;
     closeFloating();
+    // Exit bulk mode whenever user switches tabs
+    if (bulkSelectMode) exitBulkSelectMode();
     if (scopeCurrentBtn && scopeAllBtn) {
       const isCurrent = scope === 'current';
       scopeCurrentBtn.classList.toggle('is-active', isCurrent);
@@ -813,6 +1002,10 @@
     if (deleteColBtnEl) {
       deleteColBtnEl.hidden = !activeCol;
       if (!deleteColBtnEl.dataset.armed) deleteColBtnEl.textContent = 'Delete collection';
+    }
+    // Show "Select" button only in This Chat scope and only when not already in bulk mode
+    if (bulkSelectBtn) {
+      bulkSelectBtn.hidden = inAllScope || bulkSelectMode || displayed.length === 0;
     }
 
     bookmarkListEl.innerHTML = '';
@@ -939,6 +1132,8 @@
     itemEl.className = 'cgpt-bm-item';
     itemEl.setAttribute('role', 'button');
     itemEl.tabIndex = 0;
+    // Attach bulk-id so selectAllBulk can find this element
+    itemEl.dataset.bulkId = bm.id;
 
     const isOtherChat = !belongsToCurrentChat(bm);
     const turnLabel =
@@ -1028,12 +1223,39 @@
       }
     });
 
-    itemEl.addEventListener('click', () => navigateToBookmark(bm));
+    // Bulk-select checkbox (only relevant when bulkSelectMode is active)
+    const cbWrapper = document.createElement('label');
+    cbWrapper.className = 'cgpt-bm-item-cb-wrap';
+    cbWrapper.setAttribute('aria-label', 'Select bookmark');
+    cbWrapper.addEventListener('click', (e) => e.stopPropagation()); // prevent navigation
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'cgpt-bm-item-cb';
+    cb.checked = bulkSelectionIds.has(bm.id);
+    cb.addEventListener('change', () => toggleBulkItem(bm.id, itemEl));
+    cbWrapper.appendChild(cb);
+    itemEl.prepend(cbWrapper);
+
+    // Apply selected state if already in set (e.g. after re-render)
+    if (bulkSelectionIds.has(bm.id)) itemEl.classList.add('is-bulk-selected');
+    if (bulkSelectMode) itemEl.classList.add('is-selectable');
+
+    itemEl.addEventListener('click', () => {
+      if (bulkSelectMode) {
+        toggleBulkItem(bm.id, itemEl);
+        return;
+      }
+      navigateToBookmark(bm);
+    });
     itemEl.addEventListener('keydown', (e) => {
       if (e.target !== itemEl) return; // Enter/Space on an inner button must not also jump
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        navigateToBookmark(bm);
+        if (bulkSelectMode) {
+          toggleBulkItem(bm.id, itemEl);
+        } else {
+          navigateToBookmark(bm);
+        }
       }
     });
 
