@@ -171,13 +171,13 @@
     togglePillBtn.type = 'button';
     togglePillBtn.className = 'cgpt-bm-toggle-btn';
     togglePillBtn.setAttribute('data-cgpt-bm-ui', 'true');
-    togglePillBtn.setAttribute('aria-label', 'Open Pinpoint bookmarks');
-    togglePillBtn.title = 'Pinpoint Bookmarks';
+    togglePillBtn.setAttribute('aria-label', 'Open Pinpoints');
+    togglePillBtn.title = 'Pinpoints';
     togglePillBtn.innerHTML = `
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path>
       </svg>
-      <span class="cgpt-bm-toggle-label">Bookmarks</span>
+      <span class="cgpt-bm-toggle-label">Pinpoints</span>
       <span class="cgpt-bm-toggle-count" id="cgpt-bm-count">0</span>
       <span class="cgpt-bm-toggle-dot" data-status="unknown" title="Page check needs attention" hidden></span>
     `;
@@ -189,7 +189,7 @@
     sidebarEl = document.createElement('aside');
     sidebarEl.className = 'cgpt-bm-sidebar';
     sidebarEl.setAttribute('data-cgpt-bm-ui', 'true');
-    sidebarEl.setAttribute('aria-label', 'Pinpoint Bookmarks');
+    sidebarEl.setAttribute('aria-label', 'Pinpoints');
     sidebarEl.innerHTML = `
       <div class="cgpt-bm-sidebar-header">
         <div class="cgpt-bm-sidebar-title-row">
@@ -225,15 +225,15 @@
           <button type="button" class="cgpt-bm-text-btn" data-action="rename-collection" hidden>Rename</button>
           <button type="button" class="cgpt-bm-text-btn is-danger" data-action="delete-collection" hidden>Delete collection</button>
           <button type="button" class="cgpt-bm-text-btn" data-action="group" aria-pressed="false" title="Group the list by chat" hidden>Group by chat</button>
-          <button type="button" class="cgpt-bm-text-btn" data-action="bulk-select" title="Select multiple bookmarks to add to a collection" hidden>Select</button>
+          <button type="button" class="cgpt-bm-text-btn cgpt-bm-pill-btn" data-action="bulk-select" title="Select multiple bookmarks to add to a collection" hidden>${ICONS.checklist}<span>Select</span></button>
         </div>
       </div>
       <div class="cgpt-bm-bulk-bar" aria-live="polite" hidden>
         <span class="cgpt-bm-bulk-count"></span>
         <div class="cgpt-bm-bulk-actions">
-          <button type="button" class="cgpt-bm-text-btn" data-action="bulk-select-all">Select all</button>
-          <button type="button" class="cgpt-bm-text-btn cgpt-bm-text-btn-accent" data-action="bulk-assign" disabled>Add to collection</button>
-          <button type="button" class="cgpt-bm-text-btn is-danger" data-action="bulk-cancel">Cancel</button>
+          <button type="button" class="cgpt-bm-text-btn cgpt-bm-pill-btn" data-action="bulk-select-all" title="Select all bookmarks in this chat">${ICONS.checkAll}<span>Select all</span></button>
+          <button type="button" class="cgpt-bm-text-btn cgpt-bm-pill-btn cgpt-bm-text-btn-accent" data-action="bulk-assign" disabled>${ICONS.folderPlus}<span>Add to collection</span></button>
+          <button type="button" class="cgpt-bm-icon-btn cgpt-bm-bulk-cancel-btn" data-action="bulk-cancel" aria-label="Cancel selection" title="Cancel selection">${ICONS.close}</button>
         </div>
       </div>
       <div class="cgpt-bm-sidebar-list" id="cgpt-bm-list"></div>
@@ -704,6 +704,8 @@
     trash: svgIcon('<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>'),
     chevron: svgIcon('<polyline points="6 9 12 15 18 9"></polyline>'),
     check: svgIcon('<polyline points="20 6 9 17 4 12"></polyline>', 13),
+    checklist: svgIcon('<rect x="3" y="5" width="6" height="6" rx="1"></rect><path d="m3 17 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path>', 13),
+    checkAll: svgIcon('<path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path>', 13),
     back: svgIcon('<polyline points="15 18 9 12 15 6"></polyline>', 16)
   };
 
@@ -747,6 +749,17 @@
     if (countEl) countEl.textContent = count === 0 ? 'None selected' : `${count} selected`;
     const assignBtn = bulkBarEl.querySelector('[data-action="bulk-assign"]');
     if (assignBtn) assignBtn.disabled = count === 0;
+
+    const selectAllBtn = bulkBarEl.querySelector('[data-action="bulk-select-all"]');
+    if (selectAllBtn) {
+      const items = bookmarkListEl ? Array.from(bookmarkListEl.querySelectorAll('.cgpt-bm-item[data-bulk-id]')) : [];
+      const allSelected = items.length > 0 && items.every((el) => bulkSelectionIds.has(el.dataset.bulkId));
+      const label = selectAllBtn.querySelector('span');
+      if (label) label.textContent = allSelected ? 'Deselect all' : 'Select all';
+      selectAllBtn.title = allSelected ? 'Deselect all bookmarks' : 'Select all bookmarks in this chat';
+      selectAllBtn.setAttribute('aria-pressed', String(allSelected));
+      selectAllBtn.classList.toggle('is-on', allSelected);
+    }
   }
 
   function enterBulkSelectMode() {
@@ -784,14 +797,20 @@
   }
 
   function selectAllBulk() {
-    // Collect every rendered .cgpt-bm-item in the list
-    const items = bookmarkListEl ? bookmarkListEl.querySelectorAll('.cgpt-bm-item[data-bulk-id]') : [];
+    const items = bookmarkListEl ? Array.from(bookmarkListEl.querySelectorAll('.cgpt-bm-item[data-bulk-id]')) : [];
+    const allSelected = items.length > 0 && items.every((el) => bulkSelectionIds.has(el.dataset.bulkId));
+
     items.forEach((el) => {
       const id = el.dataset.bulkId;
-      if (id) {
+      if (!id) return;
+      const cb = el.querySelector('.cgpt-bm-item-cb');
+      if (allSelected) {
+        bulkSelectionIds.delete(id);
+        el.classList.remove('is-bulk-selected');
+        if (cb) cb.checked = false;
+      } else {
         bulkSelectionIds.add(id);
         el.classList.add('is-bulk-selected');
-        const cb = el.querySelector('.cgpt-bm-item-cb');
         if (cb) cb.checked = true;
       }
     });

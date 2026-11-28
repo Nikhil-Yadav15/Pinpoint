@@ -43,8 +43,8 @@
 #cgpt-bm-root.cgpt-bm-dark {
   --cgpt-bm-bg: #000000;
   --cgpt-bm-surface: #0a0a0a;
-  --cgpt-bm-surface-hover: #141414;
-  --cgpt-bm-surface-active: #1c1c1c;
+  --cgpt-bm-surface-hover: #1c1c1f;
+  --cgpt-bm-surface-active: #26262a;
   --cgpt-bm-border: rgba(255, 255, 255, 0.12);
   --cgpt-bm-border-strong: rgba(255, 255, 255, 0.24);
   --cgpt-bm-text: #ffffff;
@@ -602,10 +602,11 @@
 }
 
 .cgpt-bm-item {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  padding: 10px 8px 10px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--cgpt-bm-border);
   border-radius: 10px;
   background-color: var(--cgpt-bm-bg);
@@ -682,22 +683,42 @@
 }
 
 .cgpt-bm-item-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
   display: flex;
   align-items: center;
-  gap: 0;
-  flex-shrink: 0;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--cgpt-bm-radius-sm);
+  background-color: var(--cgpt-bm-bg);
+  border: 1px solid var(--cgpt-bm-border-strong);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.14s ease;
+}
+
+#cgpt-bm-root .cgpt-bm-item-actions .cgpt-bm-icon-btn {
+  width: 32px;
+  height: 32px;
+}
+
+#cgpt-bm-root .cgpt-bm-item-actions .cgpt-bm-icon-btn svg {
+  width: 16px;
+  height: 16px;
 }
 
 .cgpt-bm-item:hover .cgpt-bm-item-actions,
 .cgpt-bm-item:focus-within .cgpt-bm-item-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 @media (hover: none) {
   .cgpt-bm-item-actions {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -926,10 +947,12 @@
   font-size: 12.5px;
   text-align: left;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
-.cgpt-bm-popover-row:hover {
-  background-color: var(--cgpt-bm-surface-hover);
+#cgpt-bm-root .cgpt-bm-popover-row:hover {
+  background-color: var(--cgpt-bm-accent-soft);
+  color: var(--cgpt-bm-accent);
 }
 
 .cgpt-bm-popover-name {
@@ -1301,23 +1324,68 @@
 #cgpt-bm-root .cgpt-bm-bulk-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-wrap: nowrap;
 }
 
-/* Accent variant for the "Add to collection" text button */
+/* Pill button with inline icon for Select / Select all / Add to collection */
+#cgpt-bm-root .cgpt-bm-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--cgpt-bm-border-strong);
+  background-color: var(--cgpt-bm-surface);
+  color: var(--cgpt-bm-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+#cgpt-bm-root .cgpt-bm-pill-btn:hover:not(:disabled) {
+  background-color: var(--cgpt-bm-surface-hover);
+  border-color: var(--cgpt-bm-accent);
+}
+
+#cgpt-bm-root .cgpt-bm-pill-btn svg {
+  flex-shrink: 0;
+}
+
+/* Solid emerald accent pill for "Add to collection" */
 #cgpt-bm-root .cgpt-bm-text-btn-accent {
-  color: var(--cgpt-bm-accent);
+  background-color: var(--cgpt-bm-accent);
+  border-color: var(--cgpt-bm-accent);
+  color: var(--cgpt-bm-on-accent);
   font-weight: 600;
 }
 
 #cgpt-bm-root .cgpt-bm-text-btn-accent:hover:not(:disabled) {
-  background: var(--cgpt-bm-accent-soft);
+  background-color: var(--cgpt-bm-accent-strong);
+  border-color: var(--cgpt-bm-accent-strong);
+  color: var(--cgpt-bm-on-accent);
 }
 
 #cgpt-bm-root .cgpt-bm-text-btn-accent:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* Compact circular cancel (X) button in bulk bar */
+#cgpt-bm-root .cgpt-bm-bulk-cancel-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  border: 1px solid var(--cgpt-bm-border-strong);
+  background-color: var(--cgpt-bm-surface);
+  color: var(--cgpt-bm-text-muted);
+}
+
+#cgpt-bm-root .cgpt-bm-bulk-cancel-btn:hover {
+  background-color: var(--cgpt-bm-bad-soft);
+  border-color: var(--cgpt-bm-bad);
+  color: var(--cgpt-bm-bad);
 }
 
 /* ---- Per-item checkbox ---- */
