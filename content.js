@@ -3158,17 +3158,23 @@
         opacity = Math.max(0, 1 - (elapsed - 2100) / 900);
       }
 
-      highlightLayerEl.innerHTML = '';
-      for (const r of clientRects) {
-        if (r.bottom < 0 || r.top > window.innerHeight) continue;
-
+      const visibleRects = clientRects.filter((r) => !(r.bottom < 0 || r.top > window.innerHeight));
+      while (highlightLayerEl.children.length < visibleRects.length) {
         const box = document.createElement('div');
         box.className = 'cgpt-bm-highlight-rect';
+        highlightLayerEl.appendChild(box);
+      }
+      while (highlightLayerEl.children.length > visibleRects.length) {
+        highlightLayerEl.lastElementChild.remove();
+      }
+      const opacityStr = opacity.toFixed(3);
+      for (let i = 0; i < visibleRects.length; i++) {
+        const r = visibleRects[i];
+        const box = highlightLayerEl.children[i];
         box.style.transform = `translate3d(${Math.round(r.left - 2)}px, ${Math.round(r.top - 1)}px, 0)`;
         box.style.width = `${Math.round(r.width + 4)}px`;
         box.style.height = `${Math.round(r.height + 2)}px`;
-        box.style.opacity = opacity.toFixed(3);
-        highlightLayerEl.appendChild(box);
+        box.style.opacity = opacityStr;
       }
 
       highlightRafId = requestAnimationFrame(updateBoxes);
@@ -3249,7 +3255,7 @@
     // reliably surfaces the floating bookmark button
     document.addEventListener('selectionchange', () => {
       const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+      if (!sel || sel.isCollapsed) {
         hideFloatingButton();
         return;
       }
