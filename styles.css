@@ -15,7 +15,7 @@
   --cgpt-bm-surface-active: #e2e2e5;
   --cgpt-bm-border: rgba(0, 0, 0, 0.08);
   --cgpt-bm-border-strong: rgba(0, 0, 0, 0.16);
-  --cgpt-bm-text: #0d0d0d;
+  --cgpt-bm-text: #000000;
   --cgpt-bm-text-muted: #5d5d5d;
   --cgpt-bm-text-faint: #8a8a8a;
   --cgpt-bm-accent: #10a37f;
@@ -41,13 +41,13 @@
 }
 
 #cgpt-bm-root.cgpt-bm-dark {
-  --cgpt-bm-bg: rgba(28, 29, 31, 0.94);
-  --cgpt-bm-surface: rgba(38, 39, 43, 0.85);
-  --cgpt-bm-surface-hover: rgba(48, 50, 56, 0.9);
-  --cgpt-bm-surface-active: rgba(56, 58, 65, 0.95);
-  --cgpt-bm-border: rgba(255, 255, 255, 0.08);
-  --cgpt-bm-border-strong: rgba(255, 255, 255, 0.16);
-  --cgpt-bm-text: #f4f4f5;
+  --cgpt-bm-bg: #000000;
+  --cgpt-bm-surface: #0a0a0a;
+  --cgpt-bm-surface-hover: #141414;
+  --cgpt-bm-surface-active: #1c1c1c;
+  --cgpt-bm-border: rgba(255, 255, 255, 0.12);
+  --cgpt-bm-border-strong: rgba(255, 255, 255, 0.24);
+  --cgpt-bm-text: #ffffff;
   --cgpt-bm-text-muted: #a1a1aa;
   --cgpt-bm-text-faint: #71717a;
   --cgpt-bm-accent: #10a37f;
@@ -166,12 +166,12 @@
   height: 34px;
   padding: 0 12px 0 11px;
   border-radius: 9999px;
-  border: 1px solid var(--cgpt-bm-border);
+  border: 1px solid rgba(16, 163, 127, 0.55);
   background-color: var(--cgpt-bm-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   color: var(--cgpt-bm-text);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 4px 16px rgba(16, 163, 127, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
@@ -181,9 +181,9 @@
 
 .cgpt-bm-toggle-btn:hover {
   background-color: var(--cgpt-bm-surface);
-  border-color: var(--cgpt-bm-border-strong);
+  border-color: var(--cgpt-bm-accent);
   transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 6px 20px rgba(16, 163, 127, 0.25);
 }
 
 .cgpt-bm-toggle-btn.is-active {
@@ -626,7 +626,7 @@
   gap: 6px;
 }
 
-.cgpt-bm-item-quote {
+#cgpt-bm-root .cgpt-bm-item-quote {
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -1357,4 +1357,45 @@
   display: flex;
   align-items: flex-start;
   cursor: default;
+}
+
+
+/* ============================================================
+   FORMULA / MATH DISPLAY — Native MathML styling
+   ============================================================ */
+
+#cgpt-bm-root .cgpt-bm-item-quote.has-math {
+  display: block;
+  -webkit-line-clamp: unset;
+  max-height: 180px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+#cgpt-bm-root .cgpt-bm-math-block {
+  display: block;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: var(--cgpt-bm-radius-sm);
+  background-color: var(--cgpt-bm-surface);
+  border: 1px solid var(--cgpt-bm-border);
+  color: var(--cgpt-bm-text);
+  text-align: center;
+  overflow-x: auto;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+#cgpt-bm-root .cgpt-bm-math-inline {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  padding: 0 2px;
+  color: var(--cgpt-bm-text);
+  font-size: 13px;
+}
+
+#cgpt-bm-root math {
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", "Times New Roman", serif;
+  color: inherit;
 }

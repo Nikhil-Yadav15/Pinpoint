@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Pinpoint",
-  "version": "1.5.1",
+  "version": "1.5.3",
   "description": "Bookmark specific sentences, paragraphs, formulas, or code snippets inside ChatGPT responses and scroll back to the exact passage.",
   "permissions": [
     "storage",
