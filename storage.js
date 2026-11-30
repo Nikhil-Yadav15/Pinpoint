@@ -412,6 +412,21 @@
     });
   }
 
+  /** Adds multiple bookmarks to a collection in a single batched storage write. */
+  function addManyToCollection(collectionId, bookmarkIds) {
+    return serialize(async () => {
+      if (!Array.isArray(bookmarkIds) || bookmarkIds.length === 0) return true;
+      if (!(await kv.get(COL_PREFIX + collectionId))) throw new Error('This collection no longer exists.');
+      const now = Date.now();
+      const entries = {};
+      for (const id of bookmarkIds) {
+        entries[colMemberKey(collectionId, id)] = { t: now };
+      }
+      await kv.set(entries);
+      return true;
+    });
+  }
+
   function removeFromCollection(collectionId, bookmarkId) {
     return serialize(async () => {
       await kv.remove(colMemberKey(collectionId, bookmarkId));
@@ -768,6 +783,7 @@
     renameCollection,
     deleteCollection,
     addToCollection,
+    addManyToCollection,
     removeFromCollection,
     getSetting,
     setSetting,

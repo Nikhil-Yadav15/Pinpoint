@@ -40,6 +40,7 @@
     renameCollection,
     deleteCollection,
     addToCollection,
+    addManyToCollection,
     removeFromCollection,
     setSetting,
     getSetting,
@@ -200,6 +201,7 @@
             <span>Pinpoint</span>
           </div>
           <div class="cgpt-bm-header-actions">
+            <button type="button" class="cgpt-bm-icon-btn cgpt-bm-refresh-btn" data-action="refresh" aria-label="Refresh bookmarks" title="Refresh bookmarks for this chat">${ICONS.refresh}</button>
             <button type="button" class="cgpt-bm-icon-btn" data-action="menu" aria-label="More options" aria-haspopup="menu" aria-expanded="false" title="Backup, restore and troubleshooting">${ICONS.kebab}</button>
             <button type="button" class="cgpt-bm-icon-btn cgpt-bm-close-btn" aria-label="Close bookmarks sidebar" title="Close">${ICONS.close}</button>
           </div>
@@ -321,6 +323,20 @@
     renameColBtnEl.addEventListener('click', startRenameActiveCollection);
     deleteColBtnEl.addEventListener('click', deleteActiveCollection);
     healthRowEl.addEventListener('click', openHealthPanel);
+
+    const refreshBtn = sidebarEl.querySelector('[data-action="refresh"]');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', async () => {
+        refreshBtn.classList.remove('is-spinning');
+        void refreshBtn.offsetWidth;
+        refreshBtn.classList.add('is-spinning');
+        setTimeout(() => refreshBtn.classList.remove('is-spinning'), 400);
+        currentConversationId = getUrlChatId();
+        closeFloating();
+        hideFloatingButton();
+        await refreshBookmarkList();
+      });
+    }
 
     // "More" menu + backup actions
     const kebabBtn = sidebarEl.querySelector('[data-action="menu"]');
@@ -706,6 +722,7 @@
     check: svgIcon('<polyline points="20 6 9 17 4 12"></polyline>', 13),
     checklist: svgIcon('<rect x="3" y="5" width="6" height="6" rx="1"></rect><path d="m3 17 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path>', 13),
     checkAll: svgIcon('<path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path>', 13),
+    refresh: svgIcon('<polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>', 15),
     back: svgIcon('<polyline points="15 18 9 12 15 6"></polyline>', 16)
   };
 
@@ -907,9 +924,7 @@
     const ids = [...bulkSelectionIds];
     if (ids.length === 0) return;
     try {
-      for (const bmId of ids) {
-        await addToCollection(collectionId, bmId);
-      }
+      await addManyToCollection(collectionId, ids);
       await refreshBookmarkList();
       showToast(`Added ${ids.length} bookmark${ids.length === 1 ? '' : 's'} to "${collectionName}".`, 'success', 3500);
       exitBulkSelectMode();
@@ -3356,18 +3371,21 @@
     });
 
     let lastHref = window.location.href;
-    const navObserver = new MutationObserver(() => {
-      if (window.location.href !== lastHref) {
-        lastHref = window.location.href;
-        const nextConvId = getUrlChatId();
-        if (nextConvId !== currentConversationId) {
-          currentConversationId = nextConvId;
-          hideFloatingButton();
-          refreshBookmarkList();
-        }
+    const handleUrlChange = () => {
+      if (window.location.href === lastHref) return;
+      lastHref = window.location.href;
+      const nextConvId = getUrlChatId();
+      if (nextConvId !== currentConversationId) {
+        currentConversationId = nextConvId;
+        if (bulkSelectMode) exitBulkSelectMode();
+        hideFloatingButton();
+        refreshBookmarkList();
       }
-    });
-    navObserver.observe(document.body, { childList: true, subtree: true });
+    };
+    if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+      window.navigation.addEventListener('navigatesuccess', handleUrlChange);
+    }
+    window.addEventListener('popstate', handleUrlChange);
   }
 
   async function init() {
