@@ -1,5 +1,5 @@
 /**
- * ChatGPT Text Bookmarker — Chat identity tracking
+ * Pinpoint — Chat identity tracking
  *
  * Problem: ChatGPT is a single-page app. When you open another chat the URL changes first and the
  * old messages stay on screen for a moment; a brand-new chat even starts at "/" and only later

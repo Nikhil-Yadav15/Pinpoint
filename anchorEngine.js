@@ -1,5 +1,5 @@
 /**
- * ChatGPT Text Bookmarker — Text Anchor & Range Reconstruction Engine (v1.1)
+ * Pinpoint — Text Anchor & Range Reconstruction Engine
  *
  * Implements deterministic DOM TextNode mapping across ChatGPT's [data-d-component],
  * [data-d-text-flow], [data-d-block], and [data-d-inline] nodes, FNV-1a response

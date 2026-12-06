@@ -1,5 +1,5 @@
 /**
- * ChatGPT Text Bookmarker — Persistent Storage Engine (schema v2)
+ * Pinpoint — Persistent Storage Engine (schema v2)
  *
  * Primary store: chrome.storage.local (survives browser restarts, lives with the extension until it
  * is uninstalled; "unlimitedStorage" lifts the default quota). IndexedDB is only a fallback for
@@ -25,8 +25,8 @@
   const PENDING_JUMP_KEY = 'cgpt_pending_jump_v1';
   const REC_PREFIX = 'bm2:';
   const LINK_PREFIX = 'bm2l:';
-  // Collections (v1.5): separate keys, so existing bookmark records are never modified and an older
-  // version simply ignores them.
+  // Collections (added in v1.5): separate keys, so existing bookmark records are never modified
+  // and an older version simply ignores them.
   const COL_PREFIX = 'col2:'; // col2:<collectionId>            -> { id, name, createdAt }
   const COLM_PREFIX = 'col2m:'; // col2m:<collectionId>:<bookmarkId> -> { t }  (membership, append-only)
   const CFG_PREFIX = 'cfg:'; // small settings / status values
@@ -626,6 +626,20 @@
     };
   }
 
+  /** Calls cb(enabled) whenever the global On/Off setting changes in ANY tab. */
+  function onEnabledChanged(cb) {
+    if (!hasChromeStorage() || !chrome.storage.onChanged) return () => {};
+    const key = CFG_PREFIX + 'enabled';
+    const listener = (changes, area) => {
+      if (area !== 'local' || !Object.prototype.hasOwnProperty.call(changes, key)) return;
+      cb(changes[key].newValue !== false);
+    };
+    chrome.storage.onChanged.addListener(listener);
+    return () => {
+      if (chrome.storage.onChanged.removeListener) chrome.storage.onChanged.removeListener(listener);
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // Backup / restore
   // ---------------------------------------------------------------------------
@@ -789,6 +803,7 @@
     setSetting,
     probeStorage,
     onBookmarksChanged,
+    onEnabledChanged,
     exportAll,
     importBookmarks,
     setPendingJump,

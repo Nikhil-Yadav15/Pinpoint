@@ -1,12 +1,13 @@
 /**
- * ChatGPT Text Bookmarker — Content Script Controller (v1.4)
+ * Pinpoint — Content Script Controller
  *
  * Manages:
  * 1. Capture-phase mouseup/pointerup & debounced selectionchange detection inside
  *    ChatGPT's [data-conversation-role="assistant"] and [data-d-text-flow] responses
  * 2. Floating one-click bookmark icon positioned near the selection
- * 3. Compact bookmark sidebar with [This Chat] / [All Chats] toggle
- * 4. Smooth centered scroll navigation on [data-mcp-app-scroll-host] & 3s amber-gold pulse
+ * 3. Sidebar with [This Chat] / [All Chats] scope, search, collections, bulk selection,
+ *    page health check, backup/restore, and persistent On/Off toggle
+ * 4. Smooth centered scroll navigation on [data-mcp-app-scroll-host] & 3s emerald pulse
  * 5. Cross-conversation jump resumption & edited/regenerated response toast guard
  */
 (function () {
@@ -45,6 +46,7 @@
     setSetting,
     getSetting,
     onBookmarksChanged,
+    onEnabledChanged,
     exportAll,
     importBookmarks,
     setPendingJump,
@@ -84,11 +86,18 @@
   }
 
   // UI & Runtime State
+  let isExtensionEnabled = true;
   let activeSelectionRange = null;
   let activeAssistantEl = null;
   let isSidebarOpen = false;
   let sidebarScope = 'current'; // 'current' | 'all'
   let currentConversationId = getUrlChatId(); // null on a new / unsaved chat
+  let uiPrefsLoaded = false;
+  let identityIntervalId = null;
+  let themeObserver = null;
+  let storageRefreshTimer = null;
+  let lastReconcileKey = '';
+  let identityBusy = false;
 
   /**
    * Does this bookmark belong to the chat being viewed? Membership is a set of chat ids (it grows
@@ -122,6 +131,8 @@
   let scopeAllBtn = null;
   let highlightLayerEl = null;
   let toastEl = null;
+  let powerSwitchEl = null;
+  let turnOnBtnEl = null;
 
   function createExtensionUI() {
     rootContainer = document.createElement('div');
@@ -201,6 +212,9 @@
             <span>Pinpoint</span>
           </div>
           <div class="cgpt-bm-header-actions">
+            <button type="button" class="cgpt-bm-switch" data-action="power" role="switch" aria-checked="true" aria-label="Turn Pinpoint off" title="Turn Pinpoint off">
+              <span class="cgpt-bm-switch-track" aria-hidden="true"><span class="cgpt-bm-switch-thumb"></span></span>
+            </button>
             <button type="button" class="cgpt-bm-icon-btn cgpt-bm-refresh-btn" data-action="refresh" aria-label="Refresh bookmarks" title="Refresh bookmarks for this chat">${ICONS.refresh}</button>
             <button type="button" class="cgpt-bm-icon-btn" data-action="menu" aria-label="More options" aria-haspopup="menu" aria-expanded="false" title="Backup, restore and troubleshooting">${ICONS.kebab}</button>
             <button type="button" class="cgpt-bm-icon-btn cgpt-bm-close-btn" aria-label="Close bookmarks sidebar" title="Close">${ICONS.close}</button>
@@ -239,6 +253,12 @@
         </div>
       </div>
       <div class="cgpt-bm-sidebar-list" id="cgpt-bm-list"></div>
+      <div class="cgpt-bm-off-state" aria-live="polite">
+        <div class="cgpt-bm-off-icon" aria-hidden="true">${ICONS.power}</div>
+        <div class="cgpt-bm-off-title">Pinpoint is turned off</div>
+        <div class="cgpt-bm-off-desc">Selection detection, automatic chat linking, and page checks are paused on ChatGPT.</div>
+        <button type="button" class="cgpt-bm-btn cgpt-bm-btn-primary" data-action="turn-on">Turn on Pinpoint</button>
+      </div>
       <button type="button" class="cgpt-bm-health-row" data-action="health" title="Check that the extension still works with the current ChatGPT page">
         <span class="cgpt-bm-health-dot" data-status="unknown"></span>
         <span class="cgpt-bm-health-text">Page check</span>
@@ -285,6 +305,20 @@
     healthRowEl = sidebarEl.querySelector('.cgpt-bm-health-row');
     menuEl = sidebarEl.querySelector('.cgpt-bm-menu');
     panelEl = sidebarEl.querySelector('.cgpt-bm-panel');
+    powerSwitchEl = sidebarEl.querySelector('[data-action="power"]');
+    turnOnBtnEl = sidebarEl.querySelector('[data-action="turn-on"]');
+
+    if (powerSwitchEl) {
+      powerSwitchEl.addEventListener('click', () => {
+        setExtensionEnabled(!isExtensionEnabled);
+      });
+    }
+    if (turnOnBtnEl) {
+      turnOnBtnEl.addEventListener('click', () => {
+        setExtensionEnabled(true);
+        if (powerSwitchEl) powerSwitchEl.focus();
+      });
+    }
 
     sidebarEl.querySelector('.cgpt-bm-close-btn').addEventListener('click', () => toggleSidebar(false));
     scopeCurrentBtn.addEventListener('click', () => setSidebarScope('current'));
@@ -490,7 +524,7 @@
     if (togglePillBtn) {
       togglePillBtn.classList.toggle('is-active', isSidebarOpen);
     }
-    if (isSidebarOpen) {
+    if (isSidebarOpen && isExtensionEnabled) {
       refreshBookmarkList();
     }
   }
@@ -520,6 +554,10 @@
    * Validates the current browser Selection and displays or hides the floating bookmark button.
    */
   function evaluateCurrentSelection() {
+    if (!isExtensionEnabled) {
+      hideFloatingButton();
+      return;
+    }
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
       hideFloatingButton();
@@ -636,7 +674,7 @@
     e.preventDefault();
     e.stopPropagation();
 
-    if (!activeSelectionRange || !activeAssistantEl) {
+    if (!isExtensionEnabled || !activeSelectionRange || !activeAssistantEl) {
       hideFloatingButton();
       return;
     }
@@ -723,7 +761,8 @@
     checklist: svgIcon('<rect x="3" y="5" width="6" height="6" rx="1"></rect><path d="m3 17 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path>', 13),
     checkAll: svgIcon('<path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path>', 13),
     refresh: svgIcon('<polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>', 15),
-    back: svgIcon('<polyline points="15 18 9 12 15 6"></polyline>', 16)
+    back: svgIcon('<polyline points="15 18 9 12 15 6"></polyline>', 16),
+    power: svgIcon('<path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line>', 20)
   };
 
   let toggleDotEl = null;
@@ -963,7 +1002,7 @@
 
   /** Reads bookmarks + collections (ONE storage read), then redraws. */
   async function refreshBookmarkList() {
-    if (!bookmarkListEl) return;
+    if (!bookmarkListEl || !isExtensionEnabled) return;
 
     currentConversationId = getUrlChatId();
     let library;
@@ -971,9 +1010,12 @@
       library = await getLibrary();
     } catch (err) {
       console.warn('[ChatGPT Text Bookmarker] Could not read bookmarks:', err);
-      showToast('Could not read your bookmarks: ' + errText(err), 'warning', 6000);
+      if (isExtensionEnabled) {
+        showToast('Could not read your bookmarks: ' + errText(err), 'warning', 6000);
+      }
       return;
     }
+    if (!isExtensionEnabled) return;
     libraryCache = library;
 
     const currentChatBookmarks = library.bookmarks.filter(belongsToCurrentChat);
@@ -2038,7 +2080,7 @@
     }
     if (toggleDotEl) {
       // The pill only shows a dot when something needs attention, so it stays quiet otherwise.
-      const flagged = status === 'attention' || status === 'broken';
+      const flagged = isExtensionEnabled && (status === 'attention' || status === 'broken');
       toggleDotEl.hidden = !flagged;
       toggleDotEl.dataset.status = status;
     }
@@ -2064,7 +2106,7 @@
 
   /** Runs the check. Never throws and never blocks anything else. */
   async function runHealth(full) {
-    if (!Health || healthRunning) return lastHealthResult;
+    if (!isExtensionEnabled || !Health || healthRunning) return lastHealthResult;
     healthRunning = true;
     try {
       const result = await Health.runChecks(healthDeps(), { full });
@@ -2084,7 +2126,7 @@
    * and does not scroll anything, so it cannot slow down or disturb bookmarking or jumping.
    */
   function scheduleLightHealthCheck(snap) {
-    if (!Health || healthRunning || !snap.strong || snap.ids.size === 0) return;
+    if (!isExtensionEnabled || !Health || healthRunning || !snap.strong || snap.ids.size === 0) return;
     const key = snap.urlId || 'root';
     const now = Date.now();
     if (healthCheckedChatKey === key || now - healthLastTryAt < 8000) return;
@@ -2332,10 +2374,17 @@
       startedAt: new Date().toISOString(),
       bookmark: {
         messageIdLength: bookmark.messageId ? bookmark.messageId.length : 0,
+        messageIdHead: bookmark.messageId ? String(bookmark.messageId).slice(0, 12) : null,
         hasTurnKey: Boolean(bookmark.turnKey),
+        turnKeyHead: bookmark.turnKey ? String(bookmark.turnKey).slice(0, 12) : null,
         hasUnitKey: Boolean(bookmark.searchUnitKey),
+        turnIndex: typeof bookmark.turnIndex === 'number' ? bookmark.turnIndex : null,
         hintPx: typeof bookmark.scrollOffsetPx === 'number' ? Math.round(bookmark.scrollOffsetPx) : null,
         passageLength: (bookmark.selectedText || '').length,
+        normLength: (bookmark.normalizedText || '').length,
+        startOffset: typeof bookmark.startOffset === 'number' ? bookmark.startOffset : null,
+        hasPrefix: Boolean(bookmark.prefixContext),
+        hasSuffix: Boolean(bookmark.suffixContext),
         linkedChats: bookmark.conversationIds ? bookmark.conversationIds.length : 0
       },
       events: []
@@ -2544,8 +2593,11 @@
    *   { changed }  -> the correct message is mounted, fully settled, and genuinely lacks the passage
    *   null         -> target not mounted / not rendered yet (caller should scroll and retry)
    */
+  let lastResolveInfo = null;
+
   async function tryResolveSettled(bookmark) {
     let found = locateAndResolveBookmark(bookmark);
+    lastResolveInfo = found ? found.info || null : null;
     if (isResolved(found)) return { found };
 
     if (found.assistantEl && found.resolution.status === 'changed') {
@@ -2554,6 +2606,7 @@
       for (let i = 0; i < 3; i++) {
         await sleep(450);
         found = locateAndResolveBookmark(bookmark);
+        lastResolveInfo = found ? found.info || null : null;
         if (isResolved(found)) return { found };
         if (!found.assistantEl || found.resolution.status !== 'changed') return null;
       }
@@ -2650,11 +2703,42 @@
    * enough either, because a page that has not started rendering yet is also quiet.
    */
   function waitForSettle(scroller, opts = {}) {
-    const { minMs = 120, quietMs = 150, maxMs = 2800 } = opts;
+    const { minMs = 120, quietMs = 150, maxMs = 2800, pinY = null, earlyCheck = null } = opts;
     return new Promise((resolve) => {
       const start = performance.now();
       let lastChange = start;
       let lastHeight = scroller.scrollHeight;
+      let lastEarlyAt = 0;
+      let pins = 0;
+      let settled = false;
+
+      const repinIfNeeded = () => {
+        if (typeof pinY !== 'number' || pins >= 40) return false;
+        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const target = Math.max(0, Math.min(maxScroll, pinY));
+        if (Math.abs(scroller.scrollTop - target) > 8) {
+          scroller.scrollTo({ top: target, behavior: 'instant' });
+          pins++;
+          lastChange = performance.now();
+          return true;
+        }
+        return false;
+      };
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        observer.disconnect();
+        if (typeof pinY === 'number') scroller.removeEventListener('scroll', onScroll);
+        resolve(result);
+      };
+
+      const onScroll = () => {
+        if (!settled) repinIfNeeded();
+      };
+      if (typeof pinY === 'number') {
+        scroller.addEventListener('scroll', onScroll, { passive: true });
+      }
 
       const observer = new MutationObserver((records) => {
         for (const rec of records) {
@@ -2671,23 +2755,36 @@
       });
 
       const tick = () => {
+        if (settled) return;
         const now = performance.now();
         const h = scroller.scrollHeight;
         if (h !== lastHeight) {
           lastHeight = h;
           lastChange = now;
         }
+        repinIfNeeded();
+
+        if (earlyCheck && now - lastEarlyAt >= 140) {
+          lastEarlyAt = now;
+          try {
+            if (earlyCheck()) {
+              finish({ timedOut: false, ready: true, pins, earlyFound: true });
+              return;
+            }
+          } catch {
+            // ignore transient DOM errors while hydrating
+          }
+        }
+
         const elapsed = now - start;
         const quiet = now - lastChange >= quietMs;
         const ready = viewportHasContent(scroller);
         if (elapsed >= minMs && quiet && ready) {
-          observer.disconnect();
-          resolve({ timedOut: false, ready: true });
+          finish({ timedOut: false, ready: true, pins });
           return;
         }
         if (elapsed >= maxMs) {
-          observer.disconnect();
-          resolve({ timedOut: true, ready });
+          finish({ timedOut: true, ready, pins });
           return;
         }
         setTimeout(tick, 40);
@@ -2752,9 +2849,14 @@
     const maxTop = () => Math.max(0, scroller.scrollHeight - vh);
     const clamp = (y) => Math.max(0, Math.min(maxTop(), y));
 
+    const earlyCheck = () => {
+      if (bookmark.messageId && locateBookmarkCandidates(bookmark).length === 0) return false;
+      return isResolved(locateAndResolveBookmark(bookmark));
+    };
+
     const settleFor = (y) => {
-      if (y <= 1) return careful ? { minMs: 500, quietMs: 600, maxMs: 5000 } : { minMs: 300, quietMs: 400, maxMs: 3500 }; // top: allow older-message loading
-      return careful ? { minMs: 250, quietMs: 300, maxMs: 4500 } : undefined;
+      if (y <= 1) return careful ? { minMs: 500, quietMs: 600, maxMs: 5000, pinY: y, earlyCheck } : { minMs: 300, quietMs: 400, maxMs: 3500, pinY: y, earlyCheck }; // top: allow older-message loading
+      return careful ? { minMs: 250, quietMs: 300, maxMs: 4500, pinY: y, earlyCheck } : { pinY: y, earlyCheck };
     };
 
     const startedAt = performance.now();
@@ -2767,21 +2869,46 @@
       return performance.now() - startedAt > MAX_MS || ++totalSteps > MAX_STEPS;
     }
 
+    /** Moves scroller to targetY, stepping across huge jumps so ChatGPT's virtualizer doesn't snap back. */
+    async function scrollToTarget(targetY) {
+      const dist = targetY - scroller.scrollTop;
+      if (Math.abs(dist) > vh * 6) {
+        const hops = Math.min(6, Math.ceil(Math.abs(dist) / (vh * 5)));
+        const startPos = scroller.scrollTop;
+        for (let i = 1; i < hops; i++) {
+          if (token !== navToken) return;
+          scroller.scrollTo({ top: startPos + (dist * i) / hops, behavior: 'instant' });
+          await nextFrame();
+        }
+      }
+      scroller.scrollTo({ top: targetY, behavior: 'instant' });
+    }
+
     /** Scroll to y, wait for the page to settle, then try to resolve the bookmark. */
     async function visitAt(y) {
       const visitStart = performance.now();
 
-      scroller.scrollTo({ top: y, behavior: 'instant' });
-      const settle = await waitForSettle(scroller, settleFor(y));
+      await scrollToTarget(y);
       if (token !== navToken) return { cancelled: true };
+      let settle = await waitForSettle(scroller, settleFor(y));
+      if (token !== navToken) return { cancelled: true };
+
+      // If viewport still has blank/loading gaps (e.g. slow network), hold here and give ChatGPT
+      // one extra settle window instead of scrolling past unloaded content (y <= 1 already waited 3.5s+).
+      if (y > 1 && settle && !settle.ready && !settle.earlyFound) {
+        showToast(`${prefix}Waiting for slow chat to load…`, 'info', 0);
+        settle = await waitForSettle(scroller, { minMs: 200, quietMs: 250, maxMs: 4500, pinY: y, earlyCheck });
+        if (token !== navToken) return { cancelled: true };
+      }
 
       let actual = scroller.scrollTop;
       const reachable = y <= maxTop() - 8 && y >= 0;
-      if (reachable && Math.abs(actual - y) > 8) {
-        // The page did not go where we asked (or snapped back). Try once more another way.
+      if (!settle?.earlyFound && reachable && Math.abs(actual - y) > 8) {
+        // The page did not go where we asked (or snapped back). Step there and re-settle.
         dbg('scroll-refused', { wanted: Math.round(y), actual: Math.round(actual) });
-        scroller.scrollTop = y;
-        await waitForSettle(scroller);
+        await scrollToTarget(y);
+        if (token !== navToken) return { cancelled: true };
+        await waitForSettle(scroller, settleFor(y));
         if (token !== navToken) return { cancelled: true };
         actual = scroller.scrollTop;
       }
@@ -2795,10 +2922,15 @@
         wanted: Math.round(y),
         actual: Math.round(actual),
         mounted: snap.keys.size,
+        keys: Array.from(snap.keys).slice(0, 6).map((k) => String(k).slice(0, 12)),
         span: Math.round(snap.span),
         height: Math.round(scroller.scrollHeight),
         ms: Math.round(performance.now() - visitStart),
+        pins: settle && settle.pins ? settle.pins : 0,
         slow: settle && settle.timedOut ? 1 : 0,
+        idHits: lastResolveInfo ? lastResolveInfo.idCandidates : 0,
+        eval: lastResolveInfo ? lastResolveInfo.evaluated : 0,
+        statuses: lastResolveInfo ? lastResolveInfo.statuses : [],
         result: outcome ? (outcome.found ? 'found' : 'changed') : 'miss'
       });
 
@@ -2815,7 +2947,7 @@
     }
 
     /** One monotone downward pass over [startY, endY]. */
-    async function pass(startY, endY, label) {
+    async function pass(startY, endY, label, skipWindows = []) {
       let y = clamp(startY);
       let prevKeys = null;
       let prevY = y;
@@ -2831,6 +2963,19 @@
         if (outOfBudget()) return { exhausted: true, budget: true };
 
         const limit = Math.min(endY, maxTop());
+        if (!careful && skipWindows.length > 0 && y < limit) {
+          const curH = scroller.scrollHeight;
+          const hit = skipWindows.find(
+            (w) =>
+              Math.abs(curH - w.height) <= vh * 0.25 &&
+              y >= w.start + vh * 0.5 &&
+              y < w.end - vh * 0.5
+          );
+          if (hit) {
+            prevKeys = null;
+            y = Math.min(limit, hit.end - vh * 0.5);
+          }
+        }
         if (y >= limit) {
           y = limit;
           atEnd = true;
@@ -2870,7 +3015,10 @@
         }
 
         prevKeys = snap.keys;
-        prevY = res.actual; // build on where the page REALLY is
+        // Never let a refused/snapped-back scrollTop jump pass() forward past unvisited content.
+        const snappedFar = Math.abs(res.actual - y) > vh * 0.5;
+        const basePos = snappedFar ? y : res.actual;
+        prevY = basePos;
         lastActual = res.actual;
         if (++goodStreak >= 10) {
           // Conditions may have improved (e.g. page finished loading): cautiously allow bigger jumps.
@@ -2878,50 +3026,67 @@
           goodStreak = 0;
         }
         const spanStep = Math.floor(snap.span * 0.8);
-        jump = Math.max(minStep, Math.min(ceiling, spanStep, jump * 2));
-        y = res.actual + jump;
+        jump = basePos <= 1 ? minStep : Math.max(minStep, Math.min(ceiling, spanStep, jump * 2));
+        y = basePos + jump;
       }
       return { exhausted: true };
     }
 
-    // Phase 1: saved-position hints. Proportion first (robust to re-estimated heights), then pixels.
-    const hints = [];
-    const addHint = (y) => {
-      const c = clamp(y);
-      if (!hints.some((h) => Math.abs(h - c) < vh)) hints.push(c);
-    };
-    if (typeof bookmark.scrollRatio === 'number') {
-      addHint(bookmark.scrollRatio * scroller.scrollHeight - vh / 2);
-    }
-    if (typeof bookmark.scrollOffsetPx === 'number') {
-      addHint(bookmark.scrollOffsetPx - vh / 2);
-    }
-    dbg('hints', { count: hints.length, ratio: bookmark.scrollRatio, at: hints.map(Math.round) });
-
-    for (const h of hints) {
-      showToast(`${prefix}Looking near where it was bookmarked…`, 'info', 0);
-      const res = await visitAt(h);
-      if (res.cancelled || res.found || res.changed) return res;
-    }
-
-    const windowPx = Math.max(vh * 6, scroller.scrollHeight * 0.04);
-    for (const h of hints) {
-      const res = await pass(clamp(h - windowPx), clamp(h + windowPx), 'Scanning near the bookmarked position…');
-      if (res.cancelled || res.found || res.changed) return res;
-      if (res.stuck) {
-        scroller.scrollTo({ top: originalTop, behavior: 'instant' });
-        return { notFound: true, stuck: true };
+    // Disable browser scroll-anchoring during the sweep so ChatGPT's virtualizer cannot snap
+    // scrollTop back to the bottom while turns mount/unmount above.
+    const prevOverflowAnchor = scroller.style.overflowAnchor;
+    scroller.style.overflowAnchor = 'none';
+    try {
+      // Phase 1: saved-position hints. Proportion first (robust to re-estimated heights), then pixels.
+      const hints = [];
+      const addHint = (y) => {
+        const c = clamp(y);
+        if (!hints.some((h) => Math.abs(h - c) < vh)) hints.push(c);
+      };
+      if (typeof bookmark.scrollRatio === 'number') {
+        addHint(bookmark.scrollRatio * scroller.scrollHeight - vh / 2);
       }
+      if (typeof bookmark.scrollOffsetPx === 'number') {
+        addHint(bookmark.scrollOffsetPx - vh / 2);
+      }
+      if (typeof bookmark.turnIndex === 'number' && bookmark.turnIndex <= 2) {
+        addHint(0);
+      }
+      dbg('hints', { count: hints.length, ratio: bookmark.scrollRatio, at: hints.map(Math.round) });
+
+      const windowPx = Math.max(vh * 6, scroller.scrollHeight * 0.04);
+      const verifiedWindows = [];
+      for (const h of hints) {
+        if (h > 1) {
+          showToast(`${prefix}Looking near where it was bookmarked…`, 'info', 0);
+          const hit = await visitAt(h);
+          if (hit.cancelled || hit.found || hit.changed) return hit;
+        }
+        const wStart = Math.max(0, h - windowPx);
+        const wEnd = h + windowPx;
+        const suspectsBefore = suspects;
+        const res = await pass(wStart, wEnd, 'Scanning near the bookmarked position…');
+        if (res.cancelled || res.found || res.changed) return res;
+        if (res.stuck) {
+          scroller.scrollTo({ top: originalTop, behavior: 'instant' });
+          return { notFound: true, stuck: true };
+        }
+        if (!careful && suspects === suspectsBefore) {
+          verifiedWindows.push({ start: wStart, end: wEnd, height: scroller.scrollHeight });
+        }
+      }
+
+      // Phase 2: the whole conversation, top -> bottom (skipping Phase 1 windows if clean & undrifted)
+      const res = await pass(0, Infinity, 'Searching the whole conversation…', verifiedWindows);
+      if (res.cancelled || res.found || res.changed) return res;
+
+      const drift = startHeight > 0 ? Math.abs(scroller.scrollHeight - startHeight) / startHeight : 0;
+      dbg('round-end', { round: roundNo, stuck: Boolean(res.stuck), budget: Boolean(res.budget), steps: totalSteps, suspects, drift: Math.round(drift * 100) / 100 });
+      scroller.scrollTo({ top: originalTop, behavior: 'instant' });
+      return { notFound: true, stuck: Boolean(res.stuck), suspects, drift };
+    } finally {
+      scroller.style.overflowAnchor = prevOverflowAnchor;
     }
-
-    // Phase 2: the whole conversation, top -> bottom
-    const res = await pass(0, Infinity, 'Searching the whole conversation…');
-    if (res.cancelled || res.found || res.changed) return res;
-
-    const drift = startHeight > 0 ? Math.abs(scroller.scrollHeight - startHeight) / startHeight : 0;
-    dbg('round-end', { round: roundNo, stuck: Boolean(res.stuck), budget: Boolean(res.budget), steps: totalSteps, suspects, drift: Math.round(drift * 100) / 100 });
-    scroller.scrollTo({ top: originalTop, behavior: 'instant' });
-    return { notFound: true, stuck: Boolean(res.stuck), suspects, drift };
   }
 
   /**
@@ -2949,10 +3114,12 @@
    * Full jump flow: resolve now, else sweep the conversation, then scroll + highlight.
    */
   async function runBookmarkJump(bookmark) {
+    if (!isExtensionEnabled) return;
     const token = ++navToken;
     dbgStart(bookmark);
 
     let outcome = await tryResolveSettled(bookmark);
+    const didSweep = !outcome;
 
     if (!outcome) {
       isSearching = true;
@@ -3002,54 +3169,161 @@
     hideToast();
     const { assistantEl, resolution } = outcome.found;
 
-    scrollRangeToViewportCenter(resolution.range, assistantEl);
-    renderTemporaryHighlight(resolution.range, () => {
-      const again = locateAndResolveBookmark(bookmark);
-      return isResolved(again) ? again.resolution.range : null;
+    const recenterScroller = findWorkingScroller(assistantEl);
+    const prevAnchor = recenterScroller ? recenterScroller.style.overflowAnchor : '';
+    if (recenterScroller) recenterScroller.style.overflowAnchor = 'none';
+
+    const rangeStats = (r) => {
+      try {
+        const b = r.getBoundingClientRect();
+        return {
+          rectTop: Math.round(b.top),
+          rectH: Math.round(b.height),
+          rects: r.getClientRects().length
+        };
+      } catch {
+        return { rectTop: null, rectH: null, rects: 0 };
+      }
+    };
+
+    const beforeCenterTop = recenterScroller ? Math.round(recenterScroller.scrollTop) : null;
+    const beforeCenterH = recenterScroller ? Math.round(recenterScroller.scrollHeight) : null;
+    scrollRangeToViewportCenter(resolution.range, assistantEl, { instant: didSweep });
+    let lastValidTop = recenterScroller ? recenterScroller.scrollTop : null;
+    dbg('post-center', {
+      beforeTop: beforeCenterTop,
+      beforeH: beforeCenterH,
+      afterTop: lastValidTop !== null ? Math.round(lastValidTop) : null,
+      ...rangeStats(resolution.range)
     });
+
+    const startHighlight = (targetRange) => {
+      renderTemporaryHighlight(targetRange, () => {
+        const again = locateAndResolveBookmark(bookmark);
+        return isResolved(again) ? again.resolution.range : null;
+      });
+    };
+    startHighlight(resolution.range);
 
     if (resolution.fingerprintChanged) {
       showToast('Located passage (note: response was modified since bookmarking).', 'info');
     }
 
-    // Virtualized lists measure neighbouring messages while/after we scroll, which pushes the
-    // target off-center (and can push it out of view). Keep correcting until it stays put.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await sleep(attempt === 0 ? 850 : 550);
-      if (token !== navToken) return;
-      const check = await tryResolveSettled(bookmark);
-      let again = check && check.found ? check.found : null;
-      if (!again) {
-        dbg('lost-after-center', { attempt });
-        again = await relocateNearby(bookmark, token);
-        if (!again) break;
+    // Virtualized lists measure neighbouring messages while/after we scroll, which often triggers
+    // a sudden snap back toward the bottom. Guard scroll events during stabilization so ChatGPT
+    // cannot yank the viewport away and unmount the target before recenter runs.
+    let guardActive = true;
+    let guardBusy = false;
+    let guardSnaps = 0;
+    const cancelGuard = () => { guardActive = false; };
+    const onPostCenterScroll = () => {
+      if (!guardActive || guardBusy || !recenterScroller || typeof lastValidTop !== 'number') return;
+      if (token !== navToken) { guardActive = false; return; }
+      const vh = recenterScroller.clientHeight || window.innerHeight;
+      if (Math.abs(recenterScroller.scrollTop - lastValidTop) <= vh * 0.5 || guardSnaps >= 25) return;
+      guardBusy = true;
+      try {
+        const again = locateAndResolveBookmark(bookmark);
+        if (isResolved(again)) {
+          scrollRangeToViewportCenter(again.resolution.range, again.assistantEl, { onlyIfOff: true, instant: true });
+          lastValidTop = recenterScroller.scrollTop;
+        } else {
+          recenterScroller.scrollTo({ top: lastValidTop, behavior: 'instant' });
+        }
+        guardSnaps++;
+      } finally {
+        guardBusy = false;
       }
-      const moved = scrollRangeToViewportCenter(again.resolution.range, again.assistantEl, {
-        onlyIfOff: true,
-        instant: attempt > 0
-      });
-      dbg('recenter', { attempt, moved });
-      if (!moved) break;
+    };
+    if (recenterScroller) {
+      recenterScroller.addEventListener('scroll', onPostCenterScroll, { passive: true });
+      window.addEventListener('wheel', cancelGuard, { passive: true, capture: true });
+      window.addEventListener('touchstart', cancelGuard, { passive: true, capture: true });
+    }
+
+    try {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await sleep(attempt === 0 ? 350 : 450);
+        if (token !== navToken || !guardActive) return;
+        const curTop = recenterScroller ? Math.round(recenterScroller.scrollTop) : null;
+        const curH = recenterScroller ? Math.round(recenterScroller.scrollHeight) : null;
+        const check = await tryResolveSettled(bookmark);
+        let again = check && check.found ? check.found : null;
+        let relocated = false;
+        if (!again) {
+          dbg('lost-after-center', { attempt, curTop, curH, lastValidTop: lastValidTop !== null ? Math.round(lastValidTop) : null, guardSnaps });
+          guardBusy = true;
+          try {
+            again = await relocateNearby(bookmark, token, lastValidTop);
+          } finally {
+            guardBusy = false;
+          }
+          if (!again) break;
+          relocated = true;
+        }
+        guardBusy = true;
+        const moved = scrollRangeToViewportCenter(again.resolution.range, again.assistantEl, {
+          onlyIfOff: !relocated,
+          instant: true
+        });
+        if (recenterScroller) lastValidTop = recenterScroller.scrollTop;
+        guardBusy = false;
+        if (moved || relocated) startHighlight(again.resolution.range);
+        dbg('recenter', {
+          attempt,
+          moved,
+          guardSnaps,
+          curTop,
+          curH,
+          newTop: recenterScroller ? Math.round(recenterScroller.scrollTop) : null,
+          ...rangeStats(again.resolution.range)
+        });
+        if (!moved && attempt >= 1) break;
+      }
+    } finally {
+      guardActive = false;
+      if (recenterScroller) {
+        recenterScroller.removeEventListener('scroll', onPostCenterScroll);
+        recenterScroller.style.overflowAnchor = prevAnchor;
+      }
+      window.removeEventListener('wheel', cancelGuard, true);
+      window.removeEventListener('touchstart', cancelGuard, true);
     }
   }
 
   /**
    * The passage was found, but while we centered it ChatGPT measured neighbouring messages and
-   * pushed it out of the mounted window. Look a little above and below the current position
-   * (nearest first) until it is mounted again.
+   * pushed it out of the mounted window. Look above and below the known position (and the
+   * bookmark's saved hints if ChatGPT expanded/collapsed turns) until it is mounted again.
    */
-  async function relocateNearby(bookmark, token) {
+  async function relocateNearby(bookmark, token, anchorTop = null) {
     const scroller = findWorkingScroller(null);
     if (!scroller) return null;
     const vh = scroller.clientHeight;
-    const base = scroller.scrollTop;
-    for (const mult of [0.7, -0.7, 1.4, -1.4, 2.1, -2.1, 3, -3]) {
+    const base = typeof anchorTop === 'number' ? anchorTop : scroller.scrollTop;
+    const probes = [0, 0.7, -0.7, 1.4, -1.4, 2.5, -2.5, 4, -4].map((m) =>
+      Math.max(0, Math.min(scroller.scrollHeight - vh, base + m * vh))
+    );
+    if (typeof bookmark.scrollOffsetPx === 'number') {
+      probes.push(Math.max(0, Math.min(scroller.scrollHeight - vh, bookmark.scrollOffsetPx - vh / 2)));
+    }
+    const seenTargets = [];
+    for (const y of probes) {
       if (token !== navToken) return null;
-      const y = Math.max(0, Math.min(scroller.scrollHeight - vh, base + mult * vh));
+      if (seenTargets.some((t) => Math.abs(t - y) < vh * 0.4)) continue;
+      seenTargets.push(y);
       scroller.scrollTo({ top: y, behavior: 'instant' });
-      await waitForSettle(scroller);
-      // Patient check: text may still be filling in after the message mounts.
+      const settle = await waitForSettle(scroller, { minMs: 150, quietMs: 180, maxMs: 2200, pinY: y });
       const outcome = await tryResolveSettled(bookmark);
+      dbg('relocate-probe', {
+        wanted: Math.round(y),
+        actual: Math.round(scroller.scrollTop),
+        height: Math.round(scroller.scrollHeight),
+        pins: settle && settle.pins ? settle.pins : 0,
+        idHits: lastResolveInfo ? lastResolveInfo.idCandidates : 0,
+        statuses: lastResolveInfo ? lastResolveInfo.statuses : [],
+        found: Boolean(outcome && outcome.found)
+      });
       if (outcome && outcome.found) return outcome.found;
     }
     scroller.scrollTo({ top: base, behavior: 'instant' });
@@ -3057,6 +3331,7 @@
   }
 
   async function navigateToBookmark(bookmark) {
+    if (!isExtensionEnabled) return;
     if (belongsToCurrentChat(bookmark)) {
       await runBookmarkJump(bookmark);
       return;
@@ -3124,17 +3399,29 @@
     return true;
   }
 
+  function clearTemporaryHighlight() {
+    if (highlightCleanupTimer) {
+      clearTimeout(highlightCleanupTimer);
+      highlightCleanupTimer = null;
+    }
+    if (highlightRafId) {
+      cancelAnimationFrame(highlightRafId);
+      highlightRafId = null;
+    }
+    if (highlightLayerEl) {
+      highlightLayerEl.innerHTML = '';
+    }
+  }
+
   /**
    * @param {Range} initialRange
    * @param {() => (Range|null)} [reresolve] Optional: called when the range loses its layout
    *   (React re-rendered / virtualizer remounted the nodes) to obtain a fresh Range.
    */
   function renderTemporaryHighlight(initialRange, reresolve) {
-    if (!highlightLayerEl) return;
+    if (!highlightLayerEl || !isExtensionEnabled) return;
 
-    if (highlightCleanupTimer) clearTimeout(highlightCleanupTimer);
-    if (highlightRafId) cancelAnimationFrame(highlightRafId);
-    highlightLayerEl.innerHTML = '';
+    clearTemporaryHighlight();
 
     let range = initialRange;
     let lastReresolveAt = 0;
@@ -3212,14 +3499,17 @@
     // Wait for the conversation to render, then give ChatGPT a moment to finish its own
     // initial scroll-to-bottom so it does not fight our sweep.
     for (let i = 0; i < 48 && getAllAssistantMessages().length === 0; i++) {
+      if (!isExtensionEnabled) return;
       await sleep(250);
     }
+    if (!isExtensionEnabled) return;
     await sleep(600);
 
     await runBookmarkJump(pendingBookmark);
   }
 
   function scheduleSelectionEvaluation(delayMs = 30) {
+    if (!isExtensionEnabled) return;
     if (selectionDebounceTimer) {
       clearTimeout(selectionDebounceTimer);
     }
@@ -3228,11 +3518,151 @@
     }, delayMs);
   }
 
+  // --- Keep bookmarks linked to the right chat -------------------------------------------------
+  // While URL and on-screen messages agree (see identity.js), link every bookmark whose message
+  // is on screen to this chat, let unlinked bookmarks adopt it, and refresh the title label.
+  async function identityTick() {
+    if (!isExtensionEnabled || identityBusy || document.hidden) return;
+    identityBusy = true;
+    try {
+      const snap = identityTracker.poll();
+
+      if (snap.urlId !== currentConversationId) {
+        currentConversationId = snap.urlId;
+        hideFloatingButton();
+        refreshBookmarkList();
+      }
+      if (!snap.strong) return;
+
+      scheduleLightHealthCheck(snap); // idle, read-only, once per chat; never awaited
+
+      const key = `${snap.urlId}|${snap.idsVersion}|${snap.titleFresh ? snap.title : ''}`;
+      if (key === lastReconcileKey) return;
+      lastReconcileKey = key;
+
+      const all = await getAllBookmarks();
+      if (!isExtensionEnabled) return;
+      const patches = computeIdentityPatches(all, snap, window.location.pathname);
+      if (Object.keys(patches).length > 0 && isExtensionEnabled) {
+        await updateBookmarks(patches);
+        await refreshBookmarkList();
+      }
+    } catch (err) {
+      console.warn('[ChatGPT Text Bookmarker] Identity check failed:', err);
+      lastReconcileKey = ''; // try again next tick
+    } finally {
+      identityBusy = false;
+    }
+  }
+
+  let lastHref = window.location.href;
+
+  function updateEnabledUI() {
+    const off = !isExtensionEnabled;
+    if (rootContainer) rootContainer.classList.toggle('is-off', off);
+    if (sidebarEl) sidebarEl.classList.toggle('is-off', off);
+    if (togglePillBtn) {
+      togglePillBtn.classList.toggle('is-off', off);
+      togglePillBtn.title = off ? 'Pinpoints (Off)' : 'Pinpoints';
+      togglePillBtn.setAttribute('aria-label', off ? 'Open Pinpoints (Off)' : 'Open Pinpoints');
+    }
+    if (powerSwitchEl) {
+      powerSwitchEl.setAttribute('aria-checked', String(isExtensionEnabled));
+      powerSwitchEl.title = off ? 'Turn Pinpoint on' : 'Turn Pinpoint off';
+      powerSwitchEl.setAttribute('aria-label', off ? 'Turn Pinpoint on' : 'Turn Pinpoint off');
+    }
+    if (off) {
+      if (countBadgeEl) countBadgeEl.textContent = 'Off';
+      if (toggleDotEl) toggleDotEl.hidden = true;
+    } else if (countBadgeEl && countBadgeEl.textContent === 'Off') {
+      countBadgeEl.textContent = String(libraryCache.bookmarks.filter(belongsToCurrentChat).length);
+    }
+  }
+
+  function stopActiveRuntime() {
+    navToken++;
+    isSearching = false;
+    if (selectionDebounceTimer) {
+      clearTimeout(selectionDebounceTimer);
+      selectionDebounceTimer = null;
+    }
+    if (storageRefreshTimer) {
+      clearTimeout(storageRefreshTimer);
+      storageRefreshTimer = null;
+    }
+    hideFloatingButton();
+    clearTemporaryHighlight();
+    hideToast();
+    closeFloating();
+    if (bulkSelectMode) exitBulkSelectMode();
+    if (panelEl && !panelEl.hidden) closeHealthPanel();
+    if (identityIntervalId) {
+      clearInterval(identityIntervalId);
+      identityIntervalId = null;
+    }
+    if (themeObserver) {
+      themeObserver.disconnect();
+    }
+    lastReconcileKey = '';
+  }
+
+  async function startActiveRuntime() {
+    if (!isExtensionEnabled) return;
+    syncThemeClass();
+    if (themeObserver) {
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme']
+      });
+    }
+    if (!uiPrefsLoaded) {
+      uiPrefsLoaded = true;
+      try {
+        const ui = await getSetting('ui', null);
+        if (ui && typeof ui.grouped === 'boolean') groupByChat = ui.grouped;
+      } catch {
+        // preference only
+      }
+    }
+    if (!isExtensionEnabled) return;
+    lastHref = window.location.href;
+    currentConversationId = getUrlChatId();
+    if (!identityIntervalId) {
+      identityIntervalId = setInterval(identityTick, 600);
+    }
+    await refreshBookmarkList();
+    if (!isExtensionEnabled) return;
+    loadHealthState(); // not awaited: the page-check summary must never delay anything
+    identityTick();
+  }
+
+  async function setExtensionEnabled(nextEnabled, { persist = true } = {}) {
+    const target = Boolean(nextEnabled);
+    const changed = target !== isExtensionEnabled;
+    isExtensionEnabled = target;
+    updateEnabledUI();
+    if (persist) {
+      try {
+        await setSetting('enabled', target);
+      } catch (err) {
+        console.warn('[ChatGPT Text Bookmarker] Could not save enabled state:', err);
+      }
+    }
+    if (!isExtensionEnabled) {
+      stopActiveRuntime();
+      return;
+    }
+    if (changed) {
+      await startActiveRuntime();
+    }
+  }
+
   function initListeners() {
     // Use capture phase so ChatGPT's internal event handlers cannot swallow mouseup/pointerup
     window.addEventListener(
       'mouseup',
       (e) => {
+        if (!isExtensionEnabled) return;
         if (e.target && e.target.closest && e.target.closest('[data-cgpt-bm-ui="true"]')) {
           return;
         }
@@ -3244,6 +3674,7 @@
     window.addEventListener(
       'pointerup',
       (e) => {
+        if (!isExtensionEnabled) return;
         if (e.target && e.target.closest && e.target.closest('[data-cgpt-bm-ui="true"]')) {
           return;
         }
@@ -3255,6 +3686,7 @@
     window.addEventListener(
       'keyup',
       (e) => {
+        if (!isExtensionEnabled) return;
         if (e.key === 'Escape') {
           hideFloatingButton();
           return;
@@ -3269,6 +3701,7 @@
     // Also evaluate on selectionchange so any selection method (drag, double-click, touch)
     // reliably surfaces the floating bookmark button
     document.addEventListener('selectionchange', () => {
+      if (!isExtensionEnabled) return;
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) {
         hideFloatingButton();
@@ -3280,6 +3713,7 @@
     window.addEventListener(
       'scroll',
       (e) => {
+        if (!isExtensionEnabled) return;
         // Ignore scrolls inside the bookmark sidebar itself
         if (e.target && e.target.closest && e.target.closest('[data-cgpt-bm-ui="true"]')) {
           return;
@@ -3295,7 +3729,7 @@
     // sweeping a long conversation for a bookmark, stop immediately and give control back.
     // (Our own programmatic scrolling does not fire these events.)
     const cancelSearchOnUserInput = (e) => {
-      if (!isSearching) return;
+      if (!isExtensionEnabled || !isSearching) return;
       if (e.target && e.target.closest && e.target.closest('[data-cgpt-bm-ui="true"]')) {
         return;
       }
@@ -3316,62 +3750,25 @@
       });
     }
 
-    const themeObserver = new MutationObserver(() => {
+    themeObserver = new MutationObserver(() => {
+      if (!isExtensionEnabled) return;
       syncThemeClass();
     });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class', 'style', 'data-theme']
-    });
-
-    // --- Keep bookmarks linked to the right chat -------------------------------------------------
-    // While URL and on-screen messages agree (see identity.js), link every bookmark whose message
-    // is on screen to this chat, let unlinked bookmarks adopt it, and refresh the title label.
-    let lastReconcileKey = '';
-    let identityBusy = false;
-    async function identityTick() {
-      if (identityBusy || document.hidden) return;
-      identityBusy = true;
-      try {
-        const snap = identityTracker.poll();
-
-        if (snap.urlId !== currentConversationId) {
-          currentConversationId = snap.urlId;
-          hideFloatingButton();
-          refreshBookmarkList();
-        }
-        if (!snap.strong) return;
-
-        scheduleLightHealthCheck(snap); // idle, read-only, once per chat; never awaited
-
-        const key = `${snap.urlId}|${snap.idsVersion}|${snap.titleFresh ? snap.title : ''}`;
-        if (key === lastReconcileKey) return;
-        lastReconcileKey = key;
-
-        const all = await getAllBookmarks();
-        const patches = computeIdentityPatches(all, snap, window.location.pathname);
-        if (Object.keys(patches).length > 0) {
-          await updateBookmarks(patches);
-          await refreshBookmarkList();
-        }
-      } catch (err) {
-        console.warn('[ChatGPT Text Bookmarker] Identity check failed:', err);
-        lastReconcileKey = ''; // try again next tick
-      } finally {
-        identityBusy = false;
-      }
-    }
-    setInterval(identityTick, 600);
 
     // Another tab saved / deleted / re-linked a bookmark -> show it here too.
-    let storageRefreshTimer = null;
     onBookmarksChanged(() => {
+      if (!isExtensionEnabled) return;
       clearTimeout(storageRefreshTimer);
       storageRefreshTimer = setTimeout(() => refreshBookmarkList(), 150);
     });
 
-    let lastHref = window.location.href;
+    // Another tab switched Pinpoint on or off -> mirror immediately without re-persisting.
+    onEnabledChanged((enabled) => {
+      setExtensionEnabled(enabled, { persist: false });
+    });
+
     const handleUrlChange = () => {
+      if (!isExtensionEnabled) return;
       if (window.location.href === lastHref) return;
       lastHref = window.location.href;
       const nextConvId = getUrlChatId();
@@ -3390,15 +3787,17 @@
 
   async function init() {
     createExtensionUI();
-    initListeners();
     try {
-      const ui = await getSetting('ui', null);
-      if (ui && typeof ui.grouped === 'boolean') groupByChat = ui.grouped;
+      const savedEnabled = await getSetting('enabled', true);
+      isExtensionEnabled = savedEnabled !== false;
     } catch {
-      // preference only
+      isExtensionEnabled = true;
     }
-    await refreshBookmarkList();
-    loadHealthState(); // not awaited: the page-check summary must never delay anything
+    initListeners();
+    updateEnabledUI();
+    if (!isExtensionEnabled) return;
+    await startActiveRuntime();
+    if (!isExtensionEnabled) return;
     await checkPendingCrossConversationJump();
   }
 

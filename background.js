@@ -1,6 +1,6 @@
 /**
- * ChatGPT Text Bookmarker — Manifest V3 Background Service Worker
- * Relays toolbar extension icon clicks to the active ChatGPT tab to toggle the bookmark sidebar.
+ * Pinpoint — Manifest V3 Background Service Worker
+ * Relays toolbar extension icon clicks to the active ChatGPT tab to toggle the Pinpoint sidebar.
  */
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab || !tab.id || !tab.url || !tab.url.startsWith('https://chatgpt.com/')) {

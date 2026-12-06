@@ -1,5 +1,5 @@
 /**
- * ChatGPT Text Bookmarker — Page health check
+ * Pinpoint — Page health check
  *
  * Purpose: when ChatGPT changes its page, the extension can stop working without any visible error.
  * This module checks, in one pass, every assumption the extension makes about the page, says in plain

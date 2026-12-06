@@ -1,5 +1,5 @@
 /**
- * ChatGPT Text Bookmarker — Centralized DOM Selector Registry & Adapter (v1.1)
+ * Pinpoint — Centralized DOM Selector Registry & Adapter
  *
  * Built specifically for ChatGPT's live DOM architecture:
  * - Assistant & user roles via [data-conversation-role="assistant"|"user"]

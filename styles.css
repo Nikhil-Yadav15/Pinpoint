@@ -1,5 +1,5 @@
 /**
- * ChatGPT Text Bookmarker — Minimal Light/Dark Theme Stylesheet
+ * Pinpoint — Minimal Light/Dark Theme Stylesheet
  * Visually consistent with ChatGPT's native UI. Scoped strictly under #cgpt-bm-root.
  */
 
@@ -1472,4 +1472,148 @@
 
 #cgpt-bm-root .cgpt-bm-refresh-btn.is-spinning svg {
   animation: cgpt-bm-spin 0.4s ease;
+}
+
+/* ============================================================
+   ON / OFF EXTENSION SWITCH & PAUSED STATE
+   ============================================================ */
+
+#cgpt-bm-root .cgpt-bm-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 5px;
+  margin-right: 2px;
+  border: none;
+  border-radius: var(--cgpt-bm-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease;
+}
+
+#cgpt-bm-root .cgpt-bm-switch:hover {
+  background-color: var(--cgpt-bm-surface-hover);
+}
+
+#cgpt-bm-root .cgpt-bm-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 17px;
+  padding: 2px;
+  box-sizing: border-box;
+  border-radius: 9999px;
+  background-color: var(--cgpt-bm-accent);
+  border: 1px solid transparent;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+#cgpt-bm-root .cgpt-bm-switch-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background-color: var(--cgpt-bm-on-accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  transform: translateX(13px);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease;
+}
+
+#cgpt-bm-root .cgpt-bm-switch[aria-checked="false"] .cgpt-bm-switch-track {
+  background-color: var(--cgpt-bm-surface-active);
+  border-color: var(--cgpt-bm-border-strong);
+}
+
+#cgpt-bm-root .cgpt-bm-switch[aria-checked="false"] .cgpt-bm-switch-thumb {
+  transform: translateX(0);
+  background-color: var(--cgpt-bm-text-muted);
+}
+
+/* Muted floating pill when Pinpoint is off */
+#cgpt-bm-root .cgpt-bm-toggle-btn.is-off {
+  border-color: var(--cgpt-bm-border-strong);
+  background-color: var(--cgpt-bm-surface);
+  color: var(--cgpt-bm-text-muted);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+}
+
+#cgpt-bm-root .cgpt-bm-toggle-btn.is-off:hover {
+  background-color: var(--cgpt-bm-surface-hover);
+  border-color: var(--cgpt-bm-text-muted);
+  color: var(--cgpt-bm-text);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+
+#cgpt-bm-root .cgpt-bm-toggle-btn.is-off svg {
+  color: var(--cgpt-bm-text-faint);
+}
+
+#cgpt-bm-root .cgpt-bm-toggle-btn.is-off .cgpt-bm-toggle-count {
+  background-color: var(--cgpt-bm-surface-active);
+  color: var(--cgpt-bm-text-faint);
+}
+
+/* Off state inside the sidebar */
+#cgpt-bm-root .cgpt-bm-off-state {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 32px 24px;
+  gap: 10px;
+}
+
+#cgpt-bm-root .cgpt-bm-off-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background-color: var(--cgpt-bm-surface);
+  border: 1px solid var(--cgpt-bm-border);
+  color: var(--cgpt-bm-text-muted);
+  margin-bottom: 4px;
+}
+
+#cgpt-bm-root .cgpt-bm-off-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--cgpt-bm-text);
+}
+
+#cgpt-bm-root .cgpt-bm-off-desc {
+  max-width: 245px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--cgpt-bm-text-muted);
+  margin-bottom: 6px;
+}
+
+/* Hide active sidebar controls cleanly via .is-off without mutating per-element [hidden] */
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-off-state {
+  display: flex;
+}
+
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-scope-tabs,
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-search,
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-collections,
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-toolbar,
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-bulk-bar,
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-sidebar-list,
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-health-row,
+#cgpt-bm-root .cgpt-bm-sidebar.is-off .cgpt-bm-refresh-btn,
+#cgpt-bm-root .cgpt-bm-sidebar.is-off [data-action="menu"] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #cgpt-bm-root .cgpt-bm-switch-track,
+  #cgpt-bm-root .cgpt-bm-switch-thumb {
+    transition: none;
+  }
 }
