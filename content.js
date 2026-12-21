@@ -205,8 +205,8 @@
     togglePillBtn.type = 'button';
     togglePillBtn.className = 'cgpt-bm-toggle-btn';
     togglePillBtn.setAttribute('data-cgpt-bm-ui', 'true');
-    togglePillBtn.setAttribute('aria-label', 'Open Pinpoints');
-    togglePillBtn.title = 'Pinpoints';
+    togglePillBtn.setAttribute('aria-label', 'Open Pinpoints (Alt+P) — drag to move');
+    togglePillBtn.title = 'Pinpoints (Alt+P) — drag to move';
     togglePillBtn.innerHTML = `
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path>
@@ -215,9 +215,7 @@
       <span class="cgpt-bm-toggle-count" id="cgpt-bm-count">0</span>
       <span class="cgpt-bm-toggle-dot" data-status="unknown" title="Page check needs attention" hidden></span>
     `;
-    togglePillBtn.addEventListener('click', () => {
-      toggleSidebar();
-    });
+    wireDraggableTogglePill(togglePillBtn);
 
     // 4. Sidebar panel: header (title, scope tabs, search, collections), toolbar, list, page-check row
     sidebarEl = document.createElement('aside');
@@ -242,12 +240,15 @@
             <button type="button" class="cgpt-bm-icon-btn cgpt-bm-close-btn" aria-label="Close bookmarks sidebar" title="Close">${ICONS.close}</button>
           </div>
         </div>
-        <div class="cgpt-bm-scope-tabs" role="tablist">
+        <div class="cgpt-bm-scope-tabs" role="tablist" data-active-scope="current">
+          <span class="cgpt-bm-scope-thumb" aria-hidden="true"></span>
           <button type="button" class="cgpt-bm-scope-tab is-active" data-scope="current" role="tab" aria-selected="true">
-            This Chat
+            <span>This Chat</span>
+            <span class="cgpt-bm-scope-count">0</span>
           </button>
           <button type="button" class="cgpt-bm-scope-tab" data-scope="all" role="tab" aria-selected="false">
-            All Chats
+            <span>All Chats</span>
+            <span class="cgpt-bm-scope-count">0</span>
           </button>
         </div>
         <div class="cgpt-bm-search">
@@ -290,6 +291,7 @@
         <button type="button" class="cgpt-bm-menu-item" role="menuitem" data-action="export" title="Download all bookmarks and collections as a backup file">Export backup</button>
         <button type="button" class="cgpt-bm-menu-item" role="menuitem" data-action="import" title="Restore from a backup file (nothing is overwritten)">Import backup…</button>
         <div class="cgpt-bm-menu-sep" role="separator"></div>
+        <button type="button" class="cgpt-bm-menu-item" role="menuitem" data-action="reset-pill" title="Move the Pinpoints button back to the top-right corner">Reset button position</button>
         <button type="button" class="cgpt-bm-menu-item" role="menuitem" data-action="debug" title="Copy technical info about the last bookmark jump (contains no chat text)">Copy debug info</button>
       </div>
       <input type="file" accept="application/json,.json" hidden data-action="import-file">
@@ -313,8 +315,8 @@
     countBadgeEl = togglePillBtn.querySelector('#cgpt-bm-count');
     toggleDotEl = togglePillBtn.querySelector('.cgpt-bm-toggle-dot');
     bookmarkListEl = sidebarEl.querySelector('#cgpt-bm-list');
-    scopeCurrentBtn = sidebarEl.querySelector('[data-scope="current"]');
-    scopeAllBtn = sidebarEl.querySelector('[data-scope="all"]');
+    scopeCurrentBtn = sidebarEl.querySelector('.cgpt-bm-scope-tab[data-scope="current"]');
+    scopeAllBtn = sidebarEl.querySelector('.cgpt-bm-scope-tab[data-scope="all"]');
     searchInputEl = sidebarEl.querySelector('.cgpt-bm-search-input');
     searchClearEl = sidebarEl.querySelector('.cgpt-bm-search-clear');
     chipsEl = sidebarEl.querySelector('.cgpt-bm-collections');
@@ -412,6 +414,10 @@
       closeFloating();
       importFileInput.click();
     });
+    menuEl.querySelector('[data-action="reset-pill"]').addEventListener('click', () => {
+      closeFloating();
+      resetTogglePillPosition();
+    });
     menuEl.querySelector('[data-action="debug"]').addEventListener('click', () => {
       closeFloating();
       handleCopyDiagnostics();
@@ -500,6 +506,143 @@
     } catch (err) {
       showToast('Import failed: ' + (err && err.message ? err.message : err), 'warning', 6000);
     }
+  }
+
+  const PILL_POS_KEY = `pillPos:${provider}`;
+  const PILL_MARGIN = 8;
+  let customPillPos = null; // { x, y } when user has dragged the button
+  let pillResizeRaf = null;
+
+  function clampPillPosition(x, y) {
+    if (!togglePillBtn) return { x, y };
+    const rect = togglePillBtn.getBoundingClientRect();
+    const w = rect.width || 110;
+    const h = rect.height || 34;
+    const maxX = Math.max(PILL_MARGIN, window.innerWidth - w - PILL_MARGIN);
+    const maxY = Math.max(PILL_MARGIN, window.innerHeight - h - PILL_MARGIN);
+    return {
+      x: Math.round(Math.max(PILL_MARGIN, Math.min(maxX, x))),
+      y: Math.round(Math.max(PILL_MARGIN, Math.min(maxY, y)))
+    };
+  }
+
+  function applyTogglePillPosition(pos) {
+    if (!togglePillBtn || !pos) return;
+    const clamped = clampPillPosition(pos.x, pos.y);
+    customPillPos = clamped;
+    togglePillBtn.classList.add('is-positioned');
+    togglePillBtn.style.setProperty('--cgpt-bm-pill-x', `${clamped.x}px`);
+    togglePillBtn.style.setProperty('--cgpt-bm-pill-y', `${clamped.y}px`);
+    return clamped;
+  }
+
+  async function resetTogglePillPosition() {
+    customPillPos = null;
+    if (togglePillBtn) {
+      togglePillBtn.classList.remove('is-positioned', 'is-dragging');
+      togglePillBtn.style.removeProperty('--cgpt-bm-pill-x');
+      togglePillBtn.style.removeProperty('--cgpt-bm-pill-y');
+    }
+    try {
+      await setSetting(PILL_POS_KEY, null);
+    } catch {
+      // preference only
+    }
+    showToast('Button position reset.', 'info', 2000);
+  }
+
+  async function loadTogglePillPosition() {
+    try {
+      const saved = await getSetting(PILL_POS_KEY, null);
+      if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') {
+        applyTogglePillPosition(saved);
+      }
+    } catch {
+      // preference only
+    }
+  }
+
+  function wireDraggableTogglePill(btn) {
+    const DRAG_THRESHOLD = 5;
+    let pointerId = null;
+    let startClientX = 0;
+    let startClientY = 0;
+    let originX = 0;
+    let originY = 0;
+    let dragging = false;
+    let suppressClick = false;
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      pointerId = e.pointerId;
+      startClientX = e.clientX;
+      startClientY = e.clientY;
+      const rect = btn.getBoundingClientRect();
+      originX = rect.left;
+      originY = rect.top;
+      dragging = false;
+      suppressClick = false;
+      try {
+        btn.setPointerCapture(pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      if (pointerId === null || e.pointerId !== pointerId) return;
+      const dx = e.clientX - startClientX;
+      const dy = e.clientY - startClientY;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+        dragging = true;
+        suppressClick = true;
+        btn.classList.add('is-dragging');
+      }
+      applyTogglePillPosition({ x: originX + dx, y: originY + dy });
+    });
+
+    const endDrag = (e) => {
+      if (pointerId === null || (e && e.pointerId !== pointerId)) return;
+      try {
+        btn.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+      pointerId = null;
+      if (dragging) {
+        dragging = false;
+        btn.classList.remove('is-dragging');
+        if (customPillPos) {
+          setSetting(PILL_POS_KEY, customPillPos).catch(() => {});
+        }
+      }
+    };
+
+    btn.addEventListener('pointerup', endDrag);
+    btn.addEventListener('pointercancel', endDrag);
+
+    btn.addEventListener('click', (e) => {
+      if (suppressClick) {
+        suppressClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      toggleSidebar();
+    });
+
+    window.addEventListener(
+      'resize',
+      () => {
+        if (!customPillPos || pillResizeRaf !== null) return;
+        pillResizeRaf = requestAnimationFrame(() => {
+          pillResizeRaf = null;
+          if (customPillPos) applyTogglePillPosition(customPillPos);
+        });
+      },
+      { passive: true }
+    );
   }
 
   function syncThemeClass() {
@@ -750,6 +893,8 @@
     trash: svgIcon('<polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>'),
     chevron: svgIcon('<polyline points="6 9 12 15 18 9"></polyline>'),
     check: svgIcon('<polyline points="20 6 9 17 4 12"></polyline>', 13),
+    copy: svgIcon('<rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>', 13),
+    bookmark: svgIcon('<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path>', 20),
     checklist: svgIcon('<rect x="3" y="5" width="6" height="6" rx="1"></rect><path d="m3 17 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path>', 13),
     checkAll: svgIcon('<path d="M18 6 7 17l-5-5"></path><path d="m22 10-7.5 7.5L13 16"></path>', 13),
     refresh: svgIcon('<polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>', 15),
@@ -972,6 +1117,8 @@
     if (bulkSelectMode) exitBulkSelectMode();
     if (scopeCurrentBtn && scopeAllBtn) {
       const isCurrent = scope === 'current';
+      const tabsEl = scopeCurrentBtn.closest('.cgpt-bm-scope-tabs');
+      if (tabsEl) tabsEl.dataset.activeScope = isCurrent ? 'current' : 'all';
       scopeCurrentBtn.classList.toggle('is-active', isCurrent);
       scopeCurrentBtn.setAttribute('aria-selected', String(isCurrent));
       scopeAllBtn.classList.toggle('is-active', !isCurrent);
@@ -1012,8 +1159,10 @@
 
     const currentChatBookmarks = library.bookmarks.filter(belongsToCurrentChat);
     if (countBadgeEl) countBadgeEl.textContent = String(currentChatBookmarks.length);
-    if (scopeCurrentBtn) scopeCurrentBtn.textContent = `This Chat (${currentChatBookmarks.length})`;
-    if (scopeAllBtn) scopeAllBtn.textContent = `All Chats (${library.bookmarks.length})`;
+    const curCountEl = scopeCurrentBtn && scopeCurrentBtn.querySelector('.cgpt-bm-scope-count');
+    const allCountEl = scopeAllBtn && scopeAllBtn.querySelector('.cgpt-bm-scope-count');
+    if (curCountEl) curCountEl.textContent = String(currentChatBookmarks.length);
+    if (allCountEl) allCountEl.textContent = String(library.bookmarks.length);
 
     if (activeCollectionId && !library.collections.some((c) => c.id === activeCollectionId)) {
       activeCollectionId = null; // it was deleted (possibly in another tab)
@@ -1109,10 +1258,15 @@
   function buildEmptyState({ inAllScope, activeCol, searching, totalAll }) {
     const el = document.createElement('div');
     el.className = 'cgpt-bm-empty';
+    const icon = document.createElement('div');
+    icon.className = 'cgpt-bm-empty-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = ICONS.bookmark;
     const title = document.createElement('div');
     title.className = 'cgpt-bm-empty-title';
     const desc = document.createElement('div');
     desc.className = 'cgpt-bm-empty-desc';
+    const siteLabel = provider === 'gemini' ? 'Gemini' : 'ChatGPT';
 
     if (searching) {
       title.textContent = 'No matching bookmarks';
@@ -1122,14 +1276,18 @@
       desc.textContent = 'Use the folder button on any bookmark to add it to this collection.';
     } else if (!inAllScope) {
       title.textContent = 'No bookmarks in this chat yet';
-      desc.innerHTML =
-        'Select any sentence, paragraph, formula, or code inside a ChatGPT response and click the floating <strong>Bookmark</strong> button.';
+      desc.innerHTML = `Select any sentence, formula, or code inside a ${siteLabel} response and click <strong>Bookmark</strong>.`;
     } else {
       title.textContent = totalAll === 0 ? 'No saved bookmarks yet' : 'No bookmarks to show';
-      desc.innerHTML =
-        'Select any sentence, paragraph, formula, or code inside a ChatGPT response and click the floating <strong>Bookmark</strong> button.';
+      desc.innerHTML = `Select any sentence, formula, or code inside a ${siteLabel} response and click <strong>Bookmark</strong>.`;
     }
-    el.append(title, desc);
+    el.append(icon, title, desc);
+    if (!searching && !activeCol) {
+      const hint = document.createElement('div');
+      hint.className = 'cgpt-bm-empty-hint';
+      hint.innerHTML = 'Tip: press <kbd class="cgpt-bm-kbd">Alt+P</kbd> anytime to toggle Pinpoint';
+      el.appendChild(hint);
+    }
     return el;
   }
 
@@ -1211,20 +1369,24 @@
     itemEl.innerHTML = `
       <div class="cgpt-bm-item-body">
         <div class="cgpt-bm-item-quote"></div>
-        <div class="cgpt-bm-item-meta">
-          <span>${turnLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span>${timeLabel}</span>
-          ${isOtherChat ? '<span aria-hidden="true">·</span><span class="cgpt-bm-other-chat-tag"></span>' : ''}
+        <div class="cgpt-bm-item-footer">
+          <div class="cgpt-bm-item-meta">
+            <span>${turnLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span>${timeLabel}</span>
+            ${isOtherChat ? '<span aria-hidden="true">·</span><span class="cgpt-bm-other-chat-tag"></span>' : ''}
+          </div>
+          <div class="cgpt-bm-item-actions">
+            <button type="button" class="cgpt-bm-icon-btn cgpt-bm-copy-btn" aria-label="Copy passage" title="Copy passage">${ICONS.copy}</button>
+            <button type="button" class="cgpt-bm-icon-btn cgpt-bm-collections-btn" aria-label="Add to collection" aria-haspopup="dialog" title="Add to collection">${ICONS.folderPlus}</button>
+            <button type="button" class="cgpt-bm-icon-btn cgpt-bm-delete-btn" aria-label="Delete bookmark" title="Delete bookmark">${ICONS.trash}</button>
+          </div>
         </div>
-      </div>
-      <div class="cgpt-bm-item-actions">
-        <button type="button" class="cgpt-bm-icon-btn cgpt-bm-collections-btn" aria-label="Add to collection" aria-haspopup="dialog" title="Add to collection">${ICONS.folderPlus}</button>
-        <button type="button" class="cgpt-bm-icon-btn cgpt-bm-delete-btn" aria-label="Delete bookmark" title="Delete bookmark">${ICONS.trash}</button>
       </div>
     `;
 
     const body = itemEl.querySelector('.cgpt-bm-item-body');
+    const footer = itemEl.querySelector('.cgpt-bm-item-footer');
     renderQuoteWithMath(itemEl.querySelector('.cgpt-bm-item-quote'), bm.selectedText);
 
     const otherTagEl = itemEl.querySelector('.cgpt-bm-other-chat-tag');
@@ -1249,7 +1411,7 @@
         extra.textContent = `+${memberOf.length - 3}`;
         badges.appendChild(extra);
       }
-      body.appendChild(badges);
+      body.insertBefore(badges, footer);
     }
 
     // Escape hatch for a bookmark filed under the wrong chat (e.g. made before an earlier fix).
@@ -1272,8 +1434,25 @@
           showToast('Could not move the bookmark: ' + errText(err), 'warning');
         }
       });
-      body.appendChild(moveBtn);
+      body.insertBefore(moveBtn, footer);
     }
+
+    const copyBtn = itemEl.querySelector('.cgpt-bm-copy-btn');
+    copyBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try {
+        await copyToClipboard(bm.selectedText || '');
+        copyBtn.innerHTML = ICONS.check;
+        copyBtn.classList.add('is-copied');
+        showToast('Passage copied.', 'success', 2000);
+        setTimeout(() => {
+          copyBtn.innerHTML = ICONS.copy;
+          copyBtn.classList.remove('is-copied');
+        }, 1200);
+      } catch {
+        showToast('Could not copy passage.', 'warning');
+      }
+    });
 
     itemEl.querySelector('.cgpt-bm-collections-btn').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2108,8 +2287,8 @@
     if (sidebarEl) sidebarEl.classList.toggle('is-off', off);
     if (togglePillBtn) {
       togglePillBtn.classList.toggle('is-off', off);
-      togglePillBtn.title = off ? 'Pinpoints (Off)' : 'Pinpoints';
-      togglePillBtn.setAttribute('aria-label', off ? 'Open Pinpoints (Off)' : 'Open Pinpoints');
+      togglePillBtn.title = off ? 'Pinpoints (Off) — Alt+P' : 'Pinpoints (Alt+P)';
+      togglePillBtn.setAttribute('aria-label', off ? 'Open Pinpoints (Off, Alt+P)' : 'Open Pinpoints (Alt+P)');
     }
     if (powerSwitchEl) {
       powerSwitchEl.setAttribute('aria-checked', String(isExtensionEnabled));
@@ -2227,6 +2406,19 @@
           return;
         }
         scheduleSelectionEvaluation(25);
+      },
+      true
+    );
+
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        // Alt+P toggles the Pinpoint sidebar cleanly (without hijacking browser/site combos)
+        if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key && e.key.toLowerCase() === 'p') {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleSidebar();
+        }
       },
       true
     );
@@ -2358,6 +2550,7 @@
     }
     initListeners();
     updateEnabledUI();
+    loadTogglePillPosition();
     if (!isExtensionEnabled) return;
     await startActiveRuntime();
     if (!isExtensionEnabled) return;
