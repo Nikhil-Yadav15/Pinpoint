@@ -71,19 +71,14 @@
     resolveBookmarkRange
   } = window.CGPTBookmarkerAnchorEngine;
 
-  function isRootScroller(el) {
-    return el === document.documentElement || el === document.body || el === document.scrollingElement;
-  }
+  const { renderQuoteWithMath } = window.CGPTBookmarkerMath;
 
-  /**
-   * Converts a viewport Y coordinate to a Y coordinate inside the scroller's scrollable content.
-   * (For the page root, getBoundingClientRect().top already reflects the scroll offset, so the
-   * viewport Y plus scrollTop is the content Y; for an inner scroller subtract its own top.)
-   */
-  function viewportToContentY(scroller, viewportY) {
-    if (isRootScroller(scroller)) return viewportY + scroller.scrollTop;
-    return viewportY - scroller.getBoundingClientRect().top + scroller.scrollTop;
-  }
+  const {
+    viewportToContentY,
+    createNavigator
+  } = window.CGPTBookmarkerNavigator;
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   // UI & Runtime State
   let isExtensionEnabled = true;
@@ -117,8 +112,30 @@
   }
   let selectionDebounceTimer = null;
   let highlightCleanupTimer = null;
+  let highlightFadeTimer = null;
   let highlightRafId = null;
+  let highlightReresolveTimer = null;
+  let highlightDetachListeners = null;
   let toastTimeoutId = null;
+
+  const bookmarkNavigator = createNavigator({
+    selectors: window.CGPTBookmarkerSelectors,
+    engine: window.CGPTBookmarkerAnchorEngine,
+    storage: window.CGPTBookmarkerStorage,
+    isEnabled: () => isExtensionEnabled,
+    belongsToCurrentChat: (bm) => belongsToCurrentChat(bm),
+    showToast: (msg, variant, durationMs) => showToast(msg, variant, durationMs),
+    hideToast: () => hideToast(),
+    renderTemporaryHighlight: (range, reresolve) => renderTemporaryHighlight(range, reresolve)
+  });
+
+  const {
+    probeScrollers,
+    findWorkingScroller,
+    buildDiagnostics,
+    runBookmarkJump,
+    navigateToBookmark
+  } = bookmarkNavigator;
 
   // DOM References
   let rootContainer = null;
@@ -426,35 +443,6 @@
     });
   }
 
-  /** Structural facts only (element types, sizes, counts, step log). No chat or passage text. */
-  function buildDiagnostics() {
-    const ref = getRenderedAssistantMessages()[0] || null;
-    let version = '';
-    try {
-      version = chrome.runtime.getManifest().version;
-    } catch {
-      // ignore
-    }
-    return {
-      extensionVersion: version,
-      collectedAt: new Date().toISOString(),
-      pagePath: window.location.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{20,}/gi, '<id>'),
-      counts: {
-        assistantMessagesDetected: getAllAssistantMessages().length,
-        assistantMessagesRendered: getRenderedAssistantMessages().length,
-        turnsRendered: getRenderedTurnElements().length,
-        messageIdsMounted: getMountedMessageIds().size
-      },
-      scrollCandidates: probeScrollers(ref).map((p) => ({
-        ...describeEl(p.el),
-        scrollable: p.scrollable,
-        movesMessages: p.moved
-      })),
-      recentJumps: debugState.history,
-      lastJump: debugState.jump
-    };
-  }
-
   async function copyToClipboard(text) {
     try {
       await navigator.clipboard.writeText(text);
@@ -717,7 +705,7 @@
     try {
       ({ bookmark, isDuplicate } = await saveBookmark(anchor));
     } catch (err) {
-      console.error('[ChatGPT Text Bookmarker] Save failed:', err);
+      console.error('[Pinpoint] Save failed:', err);
       showToast('Could not save the bookmark: ' + (err && err.message ? err.message : err), 'warning', 6000);
       return;
     }
@@ -1009,7 +997,7 @@
     try {
       library = await getLibrary();
     } catch (err) {
-      console.warn('[ChatGPT Text Bookmarker] Could not read bookmarks:', err);
+      console.warn('[Pinpoint] Could not read bookmarks:', err);
       if (isExtensionEnabled) {
         showToast('Could not read your bookmarks: ' + errText(err), 'warning', 6000);
       }
@@ -1200,410 +1188,6 @@
 
       groupEl.append(header, body);
       fragment.appendChild(groupEl);
-    }
-  }
-
-  // ---- Formula (LaTeX -> native MathML) UI renderer -----------------------------------------
-
-  const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
-  const MATH_DELIM_RE = /(\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\\\([\s\S]*?\\\)|\$(?!\s)[^\n$]+?(?<!\s)\$)/g;
-
-  const LATEX_SYMBOLS = {
-    alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ϵ', varepsilon: 'ε',
-    zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ',
-    lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', varpi: 'ϖ',
-    rho: 'ρ', varrho: 'ϱ', sigma: 'σ', varsigma: 'ς', tau: 'τ', upsilon: 'υ',
-    phi: 'ϕ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
-    Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ',
-    Pi: 'Π', Sigma: 'Σ', Upsilon: 'Υ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
-    times: '×', cdot: '·', div: '÷', pm: '±', mp: '∓', ast: '∗', star: '⋆',
-    approx: '≈', neq: '≠', ne: '≠', leq: '≤', le: '≤', geq: '≥', ge: '≥',
-    equiv: '≡', sim: '∼', simeq: '≃', cong: '≅', propto: '∝', ll: '≪', gg: '≫',
-    infty: '∞', partial: '∂', nabla: '∇', sum: '∑', prod: '∏', int: '∫', iint: '∬', oint: '∮',
-    to: '→', rightarrow: '→', leftarrow: '←', leftrightarrow: '↔',
-    Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔', mapsto: '↦',
-    in: '∈', notin: '∉', subset: '⊂', subseteq: '⊆', supset: '⊃', cup: '∪', cap: '∩',
-    forall: '∀', exists: '∃', neg: '¬', land: '∧', lor: '∨', empty: '∅', emptyset: '∅',
-    angle: '∠', perp: '⊥', parallel: '∥', degree: '°', circ: '∘',
-    lvert: '|', rvert: '|', lVert: '‖', rVert: '‖', langle: '⟨', rangle: '⟩', mid: '∣',
-    dots: '…', ldots: '…', cdots: '⋯', vdots: '⋮', ddots: '⋱',
-    quad: '\u2001', qquad: '\u2001\u2001', ',': '\u2009', ';': '\u2005', ':': '\u2004', ' ': '\u00A0'
-  };
-
-  const LARGE_OPS = new Set(['∑', '∏', '∫', '∬', '∮', 'lim']);
-
-  function mathEl(tag, text) {
-    const el = document.createElementNS(MATHML_NS, tag);
-    if (text !== undefined) el.textContent = text;
-    return el;
-  }
-
-  /**
-   * Parses a subset of LaTeX math into native MathML DOM nodes (CSP-safe, zero dependencies).
-   */
-  function parseLatexMathToMathML(tex, displayMode) {
-    const math = mathEl('math');
-    math.setAttribute('display', displayMode ? 'block' : 'inline');
-    let pos = 0;
-    const len = tex.length;
-
-    function skipWs() {
-      while (pos < len && /\s/.test(tex[pos])) pos++;
-    }
-
-    function readBracedGroup() {
-      skipWs();
-      if (pos >= len) return mathEl('mrow');
-      if (tex[pos] === '{') {
-        pos++;
-        const row = parseSequence('}');
-        if (pos < len && tex[pos] === '}') pos++;
-        return row;
-      }
-      return parseAtom();
-    }
-
-    function readBracketGroup() {
-      skipWs();
-      if (pos < len && tex[pos] === '[') {
-        pos++;
-        const start = pos;
-        let depth = 1;
-        while (pos < len && depth > 0) {
-          if (tex[pos] === '[') depth++;
-          else if (tex[pos] === ']') depth--;
-          if (depth > 0) pos++;
-        }
-        const inner = tex.slice(start, pos);
-        if (pos < len && tex[pos] === ']') pos++;
-        return parseLatexFragment(inner);
-      }
-      return null;
-    }
-
-    function readRawTextGroup() {
-      skipWs();
-      if (pos >= len) return '';
-      if (tex[pos] === '{') {
-        pos++;
-        let depth = 1;
-        const start = pos;
-        while (pos < len && depth > 0) {
-          if (tex[pos] === '{') depth++;
-          else if (tex[pos] === '}') depth--;
-          if (depth > 0) pos++;
-        }
-        const out = tex.slice(start, pos);
-        if (pos < len && tex[pos] === '}') pos++;
-        return out;
-      }
-      return tex[pos++] || '';
-    }
-
-    function parseAtom() {
-      skipWs();
-      if (pos >= len) return null;
-      const ch = tex[pos];
-
-      if (ch === '{') {
-        return readBracedGroup();
-      }
-
-      if (ch === '\\') {
-        pos++;
-        if (pos >= len) return mathEl('mo', '\\');
-        // Single-character escaped symbol like \{ \} \, \; \: \|
-        if (!/[a-zA-Z]/.test(tex[pos])) {
-          const sym = tex[pos++];
-          if (LATEX_SYMBOLS[sym]) return mathEl('mspace');
-          return mathEl('mo', sym);
-        }
-        const start = pos;
-        while (pos < len && /[a-zA-Z]/.test(tex[pos])) pos++;
-        const cmd = tex.slice(start, pos);
-
-        if (cmd === 'left' || cmd === 'right') {
-          skipWs();
-          const delim = tex[pos] === '\\' ? (pos++, tex[pos++] || '') : (tex[pos++] || '');
-          if (delim === '.') return mathEl('mrow');
-          return mathEl('mo', delim);
-        }
-
-        if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac') {
-          const num = readBracedGroup();
-          const den = readBracedGroup();
-          const frac = mathEl('mfrac');
-          frac.append(num, den);
-          return frac;
-        }
-
-        if (cmd === 'sqrt') {
-          const idx = readBracketGroup();
-          const body = readBracedGroup();
-          if (idx) {
-            const mroot = mathEl('mroot');
-            mroot.append(body, idx);
-            return mroot;
-          }
-          const msqrt = mathEl('msqrt');
-          msqrt.appendChild(body);
-          return msqrt;
-        }
-
-        if (cmd === 'text' || cmd === 'textrm' || cmd === 'mbox') {
-          return mathEl('mtext', readRawTextGroup());
-        }
-
-        if (cmd === 'mathrm' || cmd === 'operatorname' || cmd === 'mathbf' || cmd === 'textbf' || cmd === 'mathit' || cmd === 'mathcal' || cmd === 'mathbb') {
-          const inner = readBracedGroup();
-          if (cmd === 'mathbf' || cmd === 'textbf') inner.setAttribute('mathvariant', 'bold');
-          else if (cmd === 'mathrm' || cmd === 'operatorname') inner.setAttribute('mathvariant', 'normal');
-          return inner;
-        }
-
-        if (cmd === 'vec' || cmd === 'hat' || cmd === 'bar' || cmd === 'overline' || cmd === 'dot' || cmd === 'tilde') {
-          const accentMap = { vec: '→', hat: '^', bar: '¯', overline: '¯', dot: '˙', tilde: '˜' };
-          const mover = mathEl('mover');
-          mover.setAttribute('accent', 'true');
-          mover.append(readBracedGroup(), mathEl('mo', accentMap[cmd]));
-          return mover;
-        }
-
-        if (cmd === 'underline') {
-          const munder = mathEl('munder');
-          munder.setAttribute('accentunder', 'true');
-          munder.append(readBracedGroup(), mathEl('mo', '_'));
-          return munder;
-        }
-
-        if (cmd === 'lim' || cmd === 'sin' || cmd === 'cos' || cmd === 'tan' || cmd === 'log' || cmd === 'ln' || cmd === 'exp' || cmd === 'max' || cmd === 'min') {
-          return mathEl('mi', cmd);
-        }
-
-        if (LATEX_SYMBOLS[cmd]) {
-          const sym = LATEX_SYMBOLS[cmd];
-          const isLetter = /[a-zA-Z\u0370-\u03FF]/.test(sym);
-          return mathEl(isLetter ? 'mi' : 'mo', sym);
-        }
-
-        return mathEl('mi', cmd);
-      }
-
-      if (/[0-9]/.test(ch)) {
-        const start = pos;
-        while (pos < len && /[0-9.]/.test(tex[pos])) pos++;
-        return mathEl('mn', tex.slice(start, pos));
-      }
-
-      if (/[a-zA-Z]/.test(ch)) {
-        pos++;
-        return mathEl('mi', ch);
-      }
-
-      pos++;
-      return mathEl('mo', ch);
-    }
-
-    function parseSequence(stopChar) {
-      const row = mathEl('mrow');
-      while (pos < len) {
-        skipWs();
-        if (pos >= len) break;
-        if (stopChar && tex[pos] === stopChar) break;
-
-        let base = parseAtom();
-        if (!base) break;
-
-        let sub = null;
-        let sup = null;
-        while (pos < len) {
-          skipWs();
-          if (tex[pos] === '_' && !sub) {
-            pos++;
-            sub = readBracedGroup();
-          } else if (tex[pos] === '^' && !sup) {
-            pos++;
-            sup = readBracedGroup();
-          } else {
-            break;
-          }
-        }
-
-        if (sub || sup) {
-          const useUnderOver = LARGE_OPS.has(base.textContent);
-          if (sub && sup) {
-            const node = mathEl(useUnderOver ? 'munderover' : 'msubsup');
-            node.append(base, sub, sup);
-            base = node;
-          } else if (sub) {
-            const node = mathEl(useUnderOver ? 'munder' : 'msub');
-            node.append(base, sub);
-            base = node;
-          } else {
-            const node = mathEl(useUnderOver ? 'mover' : 'msup');
-            node.append(base, sup);
-            base = node;
-          }
-        }
-
-        row.appendChild(base);
-      }
-      return row.childNodes.length === 1 ? row.firstChild : row;
-    }
-
-    function parseLatexFragment(fragmentTex) {
-      const subMath = parseLatexMathToMathML(fragmentTex, false);
-      const row = mathEl('mrow');
-      while (subMath.firstChild) row.appendChild(subMath.firstChild);
-      return row.childNodes.length === 1 ? row.firstChild : row;
-    }
-
-    math.appendChild(parseSequence(null));
-    return math;
-  }
-
-  /**
-   * Detects undelimited LaTeX / KaTeX Selection.toString() blobs (e.g.
-   * "ZC∣=12πfC\lvert Z_C\rvert=\frac{1}{2\pi fC}∣ZC∣=2πfC1") and extracts { prefix, latex, suffix }.
-   */
-  function extractUndelimitedKatex(raw) {
-    // Must contain at least one LaTeX backslash command or braced sub/superscript
-    const firstCmdMatch = /\\[a-zA-Z]+|[_^]\{/.exec(raw);
-    if (!firstCmdMatch) return null;
-
-    let start = firstCmdMatch.index;
-    // Include single-letter base before _{...} or ^{...} (e.g., Y_{\text{total}})
-    if ((raw[start] === '_' || raw[start] === '^') && start > 0 && /[A-Za-z0-9]/.test(raw[start - 1])) {
-      start--;
-    }
-
-    // Walk forward from `start` over LaTeX tokens (commands, {...}, _, ^, operators, short vars)
-    // until we hit either end of string or a duplicate KaTeX HTML tail / prose.
-    let pos = start;
-    let lastLatexEnd = start;
-    let braceDepth = 0;
-    while (pos < raw.length) {
-      const ch = raw[pos];
-      if (ch === '{') {
-        braceDepth++;
-        pos++;
-        lastLatexEnd = pos;
-      } else if (ch === '}') {
-        if (braceDepth > 0) braceDepth--;
-        pos++;
-        lastLatexEnd = pos;
-      } else if (ch === '\\') {
-        pos++;
-        if (pos < raw.length && /[a-zA-Z]/.test(raw[pos])) {
-          while (pos < raw.length && /[a-zA-Z]/.test(raw[pos])) pos++;
-        } else if (pos < raw.length) {
-          pos++;
-        }
-        lastLatexEnd = pos;
-      } else if (braceDepth > 0 || ch === '_' || ch === '^' || /[0-9=+\-*/.,()|]/.test(ch) || ch === ' ') {
-        pos++;
-        if (ch !== ' ') lastLatexEnd = pos;
-      } else if (/[A-Za-z]/.test(ch)) {
-        // Stop if we hit a multi-letter word outside braces that looks like KaTeX HTML duplicate (e.g. "Ytotal=") or prose
-        const rest = raw.slice(pos);
-        if (/^[A-Za-z]{2,}\s*=/.test(rest) || /^[a-z]{3,}\s+[a-z]{2,}/.test(rest)) {
-          break;
-        }
-        pos++;
-        lastLatexEnd = pos;
-      } else {
-        break;
-      }
-    }
-
-    const latex = raw.slice(start, lastLatexEnd).trim();
-    if (!latex || !/\\[a-zA-Z]+|[_^]\{/.test(latex)) return null;
-
-    let before = raw.slice(0, start);
-    let after = raw.slice(lastLatexEnd);
-
-    // Strip KaTeX MathML duplicate before `start` (e.g. "ZC∣=12πfC" before "\lvert Z_C\rvert=...")
-    // It typically sits immediately before `start` with no spaces and contains "=" or math symbols.
-    const dupBeforeMatch = /([^\s]*[=+\-*/∣|πΩωαβγΔ∑∫][^\s]*)$/.exec(before);
-    if (dupBeforeMatch && (latex.includes('=') || dupBeforeMatch[1].length >= 2)) {
-      before = before.slice(0, before.length - dupBeforeMatch[1].length);
-    }
-
-    // Strip KaTeX HTML duplicate after `lastLatexEnd` (e.g. "∣ZC∣=2πfC1")
-    const dupAfterMatch = /^([^\s]*[=+\-*/∣|πΩωαβγΔ∑∫][^\s]*)/.exec(after);
-    if (dupAfterMatch && (latex.includes('=') || dupAfterMatch[1].length >= 2)) {
-      after = after.slice(dupAfterMatch[1].length);
-    }
-
-    return { before, latex, after };
-  }
-
-  /**
-   * Renders bookmark quote text into `quoteEl`, formatting LaTeX formulas (`\[...\]`, `\(...\)`, `$$...$$`, `$...$`)
-   * as well as undelimited KaTeX selections with native MathML, falling back to plain `textContent` otherwise.
-   */
-  function renderQuoteWithMath(quoteEl, text) {
-    if (!quoteEl) return;
-    const raw = text || '';
-    MATH_DELIM_RE.lastIndex = 0;
-    if (!MATH_DELIM_RE.test(raw)) {
-      const katexParts = extractUndelimitedKatex(raw);
-      if (!katexParts) {
-        quoteEl.classList.remove('has-math');
-        quoteEl.textContent = raw;
-        return;
-      }
-      quoteEl.textContent = '';
-      quoteEl.classList.add('has-math');
-      if (katexParts.before.trim()) {
-        quoteEl.appendChild(document.createTextNode(katexParts.before));
-      }
-      const isBlock = !katexParts.before.trim() && !katexParts.after.trim();
-      const wrapper = document.createElement(isBlock ? 'div' : 'span');
-      wrapper.className = isBlock ? 'cgpt-bm-math-block' : 'cgpt-bm-math-inline';
-      wrapper.appendChild(parseLatexMathToMathML(katexParts.latex, isBlock));
-      quoteEl.appendChild(wrapper);
-      if (katexParts.after.trim()) {
-        quoteEl.appendChild(document.createTextNode(katexParts.after));
-      }
-      return;
-    }
-
-    quoteEl.textContent = '';
-    quoteEl.classList.add('has-math');
-    MATH_DELIM_RE.lastIndex = 0;
-
-    let lastIdx = 0;
-    let match;
-    while ((match = MATH_DELIM_RE.exec(raw)) !== null) {
-      if (match.index > lastIdx) {
-        let plain = raw.slice(lastIdx, match.index);
-        // Trim extra blank newline right before a display math block
-        if (match[0].startsWith('\\[') || match[0].startsWith('$$')) {
-          plain = plain.replace(/\n+$/, '');
-        }
-        if (plain) quoteEl.appendChild(document.createTextNode(plain));
-      }
-
-      const token = match[0];
-      const isDisplay = token.startsWith('\\[') || token.startsWith('$$');
-      const inner = token.slice(token.startsWith('$$') || token.startsWith('\\[') || token.startsWith('\\(') ? 2 : 1,
-        token.endsWith('$$') || token.endsWith('\\]') || token.endsWith('\\)') ? -2 : -1).trim();
-
-      const wrapper = document.createElement(isDisplay ? 'div' : 'span');
-      wrapper.className = isDisplay ? 'cgpt-bm-math-block' : 'cgpt-bm-math-inline';
-      wrapper.appendChild(parseLatexMathToMathML(inner, isDisplay));
-      quoteEl.appendChild(wrapper);
-
-      lastIdx = MATH_DELIM_RE.lastIndex;
-      if (isDisplay && raw[lastIdx] === '\n') {
-        lastIdx++;
-      }
-    }
-
-    if (lastIdx < raw.length) {
-      const tail = raw.slice(lastIdx).replace(/^\n+/, '');
-      if (tail) quoteEl.appendChild(document.createTextNode(tail));
     }
   }
 
@@ -2113,7 +1697,7 @@
       lastHealthResult = result;
       healthState = await Health.recordResult(window.CGPTBookmarkerStorage, result, extensionVersion());
     } catch (err) {
-      console.warn('[ChatGPT Text Bookmarker] Page check failed:', err);
+      console.warn('[Pinpoint] Page check failed:', err);
     } finally {
       healthRunning = false;
       updateHealthIndicators();
@@ -2134,7 +1718,7 @@
 
     const run = async () => {
       // Never compete with a bookmark jump or search: wait until it is over.
-      if (isSearching || Date.now() - lastJumpStartedAt < 15000) {
+      if (bookmarkNavigator.isBusy() || bookmarkNavigator.isRecentlyActive(15000)) {
         setTimeout(run, 3000);
         return;
       }
@@ -2324,1096 +1908,38 @@
     return `${diffDay}d ago`;
   }
 
-  // ---------------------------------------------------------------------------
-  // Bookmark navigation (virtualization-aware)
-  //
-  // In very long conversations ChatGPT unmounts turns that are far from the viewport, so the
-  // target message simply is not in the DOM. We therefore:
-  //   1. try to resolve the passage in what is currently mounted,
-  //   2. otherwise sweep-scroll the conversation (starting near where the bookmark was made)
-  //      so the virtualizer mounts messages, re-trying after every step,
-  //   3. only report "edited/regenerated" when the *right* message was mounted and really
-  //      lacks the passage -- never just because it was not rendered.
-  // ---------------------------------------------------------------------------
-
-  let navToken = 0; // bumped to cancel an in-flight search
-  let isSearching = false;
-
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
-
-  async function waitForRender() {
-    await nextFrame();
-    await nextFrame();
-    await sleep(80);
-  }
-
-  function isResolved(found) {
-    return Boolean(
-      found &&
-        found.resolution &&
-        found.resolution.status === 'resolved' &&
-        found.resolution.range
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Diagnostics (opt-in: copied by the "Debug info" button; NEVER contains chat text)
-  // ---------------------------------------------------------------------------
-
-  const debugState = { jump: null, history: [] };
-  let lastJumpStartedAt = 0; // lets background work (the page check) stay out of the way of a jump
-
-  function dbgStart(bookmark) {
-    lastJumpStartedAt = Date.now();
-    if (debugState.jump) {
-      debugState.history.push(debugState.jump);
-      if (debugState.history.length > 4) debugState.history.shift();
-    }
-    debugState.jump = {
-      startedAt: new Date().toISOString(),
-      bookmark: {
-        messageIdLength: bookmark.messageId ? bookmark.messageId.length : 0,
-        messageIdHead: bookmark.messageId ? String(bookmark.messageId).slice(0, 12) : null,
-        hasTurnKey: Boolean(bookmark.turnKey),
-        turnKeyHead: bookmark.turnKey ? String(bookmark.turnKey).slice(0, 12) : null,
-        hasUnitKey: Boolean(bookmark.searchUnitKey),
-        turnIndex: typeof bookmark.turnIndex === 'number' ? bookmark.turnIndex : null,
-        hintPx: typeof bookmark.scrollOffsetPx === 'number' ? Math.round(bookmark.scrollOffsetPx) : null,
-        passageLength: (bookmark.selectedText || '').length,
-        normLength: (bookmark.normalizedText || '').length,
-        startOffset: typeof bookmark.startOffset === 'number' ? bookmark.startOffset : null,
-        hasPrefix: Boolean(bookmark.prefixContext),
-        hasSuffix: Boolean(bookmark.suffixContext),
-        linkedChats: bookmark.conversationIds ? bookmark.conversationIds.length : 0
-      },
-      events: []
-    };
-  }
-
-  function dbg(type, data) {
-    const jump = debugState.jump;
-    if (!jump || jump.events.length >= 400) return;
-    jump.events.push({ t: Math.round(performance.now()), type, ...(data || {}) });
-  }
-
-  function describeEl(el) {
-    if (!el) return null;
-    let overflowY = '';
-    try {
-      overflowY = window.getComputedStyle(el).overflowY;
-    } catch {
-      // ignore
-    }
-    return {
-      tag: el.tagName ? el.tagName.toLowerCase() : '?',
-      id: el.id || '',
-      className: String(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className || '').slice(0, 80),
-      dataAttributes: Array.from(el.attributes || [])
-        .filter((a) => a.name.startsWith('data-'))
-        .map((a) => a.name)
-        .slice(0, 8),
-      overflowY,
-      scrollTop: Math.round(el.scrollTop),
-      scrollHeight: Math.round(el.scrollHeight),
-      clientHeight: Math.round(el.clientHeight)
-    };
-  }
-
-  // ---------------------------------------------------------------------------
-  // Which element REALLY scrolls the conversation?
-  // A selector can match an element that is not the one that scrolls (or stops being it when the
-  // layout changes). So we test: nudge each candidate and see whether a message actually moves.
-  // ---------------------------------------------------------------------------
-
-  function probeScrollers(refEl) {
-    const candidates = [];
-    const add = (el) => {
-      if (el && !candidates.includes(el)) candidates.push(el);
-    };
-
-    if (refEl) {
-      add(findScrollContainer(refEl));
-      for (let p = refEl.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
-        let overflowY = '';
-        try {
-          overflowY = window.getComputedStyle(p).overflowY;
-        } catch {
-          // ignore
-        }
-        if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') add(p);
-      }
-    }
-    document
-      .querySelectorAll('[data-mcp-app-scroll-host], [data-app-action-timeline-scroll]')
-      .forEach(add);
-    add(document.scrollingElement);
-
-    const results = [];
-    for (const el of candidates) {
-      const maxTop = el.scrollHeight - el.clientHeight;
-      const info = { el, scrollable: maxTop > 2, moved: false };
-      if (info.scrollable && refEl && refEl.isConnected) {
-        const old = el.scrollTop;
-        // One measurement can be fooled (layout shifting while heights are measured), so a
-        // candidate gets a second, larger nudge before it is judged "does not move the messages".
-        for (const size of [80, 160]) {
-          const delta = old + size <= maxTop ? size : -size;
-          const before = refEl.getBoundingClientRect().top;
-          el.scrollTo({ top: old + delta, behavior: 'instant' });
-          const after = refEl.getBoundingClientRect().top;
-          el.scrollTo({ top: old, behavior: 'instant' });
-          if (Math.abs(after - before) > 20) {
-            info.moved = true;
-            break;
-          }
-        }
-      }
-      results.push(info);
-    }
-    return results;
-  }
-
-  let verifiedScroller = null; // last scroller that was PROVEN to move the messages
-
-  function findWorkingScroller(refEl) {
-    const ref = refEl || getRenderedAssistantMessages()[0] || null;
-
-    if (
-      verifiedScroller &&
-      verifiedScroller.isConnected &&
-      (!ref || verifiedScroller.contains(ref)) &&
-      verifiedScroller.scrollHeight > verifiedScroller.clientHeight + 2
-    ) {
-      return verifiedScroller; // proven earlier: no need to nudge the page again
-    }
-
-    const probes = probeScrollers(ref);
-    const moved = probes.find((p) => p.moved);
-    if (moved) {
-      verifiedScroller = moved.el;
-      return moved.el;
-    }
-
-    // Nothing proved itself. Prefer an element that can genuinely scroll (and furthest), rather
-    // than blindly trusting the first selector match, which may be a wrapper that never scrolls.
-    const scrollable = probes
-      .filter((p) => p.scrollable)
-      .sort((a, b) => b.el.scrollHeight - b.el.clientHeight - (a.el.scrollHeight - a.el.clientHeight));
-    return scrollable.length > 0 ? scrollable[0].el : findScrollContainer(ref);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Bookmark resolution
-  // ---------------------------------------------------------------------------
-
-  function compactHead(bookmark) {
-    return (bookmark.normalizedText || bookmark.selectedText || '').replace(/\s+/g, '').slice(0, 24);
-  }
-
-  /**
-   * Is this element a real message of the conversation being read (as opposed to a side panel,
-   * outline, preview or other copy that merely carries the same id)? Only a real message can prove
-   * that a response was edited: an always-present duplicate that lacks the passage proves nothing.
-   */
-  function isConversationMessage(el) {
-    const isMessage = getRenderedAssistantMessages().some(
-      (m) => m === el || m.contains(el) || el.contains(m)
-    );
-    if (!isMessage) return false;
-    const hostSelector = '[data-mcp-app-scroll-host], [data-app-action-timeline-scroll]';
-    return !document.querySelector(hostSelector) || Boolean(el.closest(hostSelector));
-  }
-
-  /**
-   * Resolves a bookmark against the currently MOUNTED messages only. Decides by TEXT, using the
-   * ids only as a hint:
-   *   - every element that carries one of the bookmark's ids is examined (not just the first),
-   *   - plus every other mounted assistant message that contains the passage's opening text.
-   * Returns { assistantEl, resolution }; assistantEl is null when nothing relevant is mounted.
-   */
-  function locateAndResolveBookmark(bookmark) {
-    const evaluated = [];
-    const seen = new Set();
-    const evaluate = (el, viaId) => {
-      if (!el || seen.has(el)) return;
-      seen.add(el);
-      evaluated.push({ el, viaId, res: resolveBookmarkRange(bookmark, el) });
-    };
-
-    const idCandidates = locateBookmarkCandidates(bookmark);
-    for (const el of idCandidates) evaluate(el, true);
-
-    const head = compactHead(bookmark);
-    let pool = getRenderedAssistantMessages();
-    if (pool.length === 0) pool = getAllAssistantMessages();
-    for (const el of pool) {
-      if (seen.has(el)) continue;
-      if (head && !(el.textContent || '').replace(/\s+/g, '').includes(head)) continue;
-      evaluate(el, false);
-    }
-
-    const resolved = evaluated.filter((e) => e.res.status === 'resolved' && e.res.range);
-    // Text found in an element that carries the bookmark's id is accepted as is; in any other
-    // element it must be the same response or have strongly matching surrounding text.
-    const trusted = resolved.filter(
-      (e) => e.viaId || !e.res.fingerprintChanged || (e.res.confidence || 0) >= 0.6
-    );
-    const info = {
-      idCandidates: idCandidates.length,
-      evaluated: evaluated.length,
-      statuses: evaluated.slice(0, 6).map((e) => (e.viaId ? 'id:' : 'txt:') + e.res.status)
-    };
-
-    if (trusted.length > 0) {
-      const weight = (e) => (e.res.confidence || 0) + (e.viaId ? 0.5 : 0);
-      trusted.sort((a, b) => weight(b) - weight(a));
-      return { assistantEl: trusted[0].el, resolution: trusted[0].res, info };
-    }
-
-    // The right message is mounted (found by id) but its text genuinely lacks the passage.
-    const mismatch = evaluated.find(
-      (e) => e.viaId && e.res.status === 'changed' && isConversationMessage(e.el)
-    );
-    if (mismatch) return { assistantEl: mismatch.el, resolution: mismatch.res, info };
-
-    return {
-      assistantEl: null,
-      resolution: {
-        status: 'not_found',
-        reason: 'The original response is not currently rendered in this conversation.'
-      },
-      info
-    };
-  }
-
-  /**
-   * One resolution attempt. Returns:
-   *   { found }    -> passage located
-   *   { changed }  -> the correct message is mounted, fully settled, and genuinely lacks the passage
-   *   null         -> target not mounted / not rendered yet (caller should scroll and retry)
-   */
-  let lastResolveInfo = null;
-
-  async function tryResolveSettled(bookmark) {
-    let found = locateAndResolveBookmark(bookmark);
-    lastResolveInfo = found ? found.info || null : null;
-    if (isResolved(found)) return { found };
-
-    if (found.assistantEl && found.resolution.status === 'changed') {
-      // Mounted but the text did not match. It may still be hydrating (markdown, code blocks,
-      // formulas), so re-check a few times before declaring it changed.
-      for (let i = 0; i < 3; i++) {
-        await sleep(450);
-        found = locateAndResolveBookmark(bookmark);
-        lastResolveInfo = found ? found.info || null : null;
-        if (isResolved(found)) return { found };
-        if (!found.assistantEl || found.resolution.status !== 'changed') return null;
-      }
-      return { changed: found };
-    }
-    return null;
-  }
-
-  /**
-   * Stable identity for a mounted message (used to check that two scroll positions "see"
-   * overlapping parts of the conversation, i.e. that we did not jump over unmounted content).
-   */
-  function messageKey(el) {
-    const idEl = el.closest('[data-chatgpt-search-message-ids]') ||
-      el.querySelector('[data-chatgpt-search-message-ids]');
-    if (idEl) return idEl.getAttribute('data-chatgpt-search-message-ids');
-    const turn = el.closest('[data-turn-key]') || el.querySelector('[data-turn-key]');
-    if (turn) return turn.getAttribute('data-turn-key');
-    return 'txt:' + (el.textContent || '').trim().slice(0, 80);
-  }
-
-  /**
-   * Snapshot of what is rendered right now: the set of message keys and the height of the
-   * contiguous block they occupy (virtualizers keep a contiguous window mounted).
-   */
-  function snapshotMounted(scroller) {
-    const keys = new Set();
-    let top = Infinity;
-    let bottom = -Infinity;
-    for (const el of getRenderedAssistantMessages()) {
-      keys.add(messageKey(el));
-      const r = el.getBoundingClientRect();
-      if (r.height > 0) {
-        top = Math.min(top, viewportToContentY(scroller, r.top));
-        bottom = Math.max(bottom, viewportToContentY(scroller, r.bottom));
-      }
-    }
-    return { keys, span: bottom > top ? bottom - top : 0 };
-  }
-
-  function setsIntersect(a, b) {
-    for (const k of a) if (b.has(k)) return true;
-    return false;
-  }
-
-  /**
-   * True when the visible part of the scroller is FILLED with rendered messages from top to
-   * bottom. "Something is rendered" is not enough: right after a long jump, a few messages left
-   * over from the previous position can still overlap the top of the new viewport while the
-   * messages for the rest of it have not been mounted yet. Blank stretches inside the viewport
-   * therefore mean "still loading" (small gaps between turns and blank space above the first /
-   * below the last message of the whole conversation are tolerated).
-   */
-  function viewportHasContent(scroller) {
-    let bandTop = 0;
-    let bandBottom = window.innerHeight;
-    if (!isRootScroller(scroller)) {
-      const sr = scroller.getBoundingClientRect();
-      bandTop = sr.top;
-      bandBottom = sr.bottom;
-    }
-
-    const atTop = scroller.scrollTop <= 1;
-    const atBottom = scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1;
-    const GAP = 120; // normal spacing between turns
-    const EDGE = 260; // padding above the first / below the last message of the chat
-
-    const intervals = [];
-    for (const el of getRenderedTurnElements()) {
-      const r = el.getBoundingClientRect();
-      if (r.height <= 0) continue;
-      const a = Math.max(bandTop, r.top);
-      const b = Math.min(bandBottom, r.bottom);
-      if (b > a) intervals.push([a, b]);
-    }
-    if (intervals.length === 0) return false;
-
-    intervals.sort((x, y) => x[0] - y[0]);
-    let cursor = bandTop;
-    for (const [a, b] of intervals) {
-      const allowed = cursor === bandTop ? (atTop ? EDGE : GAP) : GAP;
-      if (a - cursor > allowed) return false;
-      cursor = Math.max(cursor, b);
-    }
-    return bandBottom - cursor <= (atBottom ? EDGE : GAP);
-  }
-
-  /**
-   * Resolves once the conversation has SETTLED at the current scroll position:
-   *   - the viewport shows rendered content (not blank / still loading), AND
-   *   - there were no DOM mutations (ignoring our own UI) and no scrollHeight change for quietMs,
-   * but never sooner than minMs or later than maxMs.
-   * A fixed sleep was too short whenever ChatGPT mounted messages late; "quiet" alone is not
-   * enough either, because a page that has not started rendering yet is also quiet.
-   */
-  function waitForSettle(scroller, opts = {}) {
-    const { minMs = 120, quietMs = 150, maxMs = 2800, pinY = null, earlyCheck = null } = opts;
-    return new Promise((resolve) => {
-      const start = performance.now();
-      let lastChange = start;
-      let lastHeight = scroller.scrollHeight;
-      let lastEarlyAt = 0;
-      let pins = 0;
-      let settled = false;
-
-      const repinIfNeeded = () => {
-        if (typeof pinY !== 'number' || pins >= 40) return false;
-        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-        const target = Math.max(0, Math.min(maxScroll, pinY));
-        if (Math.abs(scroller.scrollTop - target) > 8) {
-          scroller.scrollTo({ top: target, behavior: 'instant' });
-          pins++;
-          lastChange = performance.now();
-          return true;
-        }
-        return false;
-      };
-
-      const finish = (result) => {
-        if (settled) return;
-        settled = true;
-        observer.disconnect();
-        if (typeof pinY === 'number') scroller.removeEventListener('scroll', onScroll);
-        resolve(result);
-      };
-
-      const onScroll = () => {
-        if (!settled) repinIfNeeded();
-      };
-      if (typeof pinY === 'number') {
-        scroller.addEventListener('scroll', onScroll, { passive: true });
-      }
-
-      const observer = new MutationObserver((records) => {
-        for (const rec of records) {
-          const el = rec.target.nodeType === Node.ELEMENT_NODE ? rec.target : rec.target.parentElement;
-          if (el && el.closest && el.closest('[data-cgpt-bm-ui="true"]')) continue;
-          lastChange = performance.now();
-          return;
-        }
-      });
-      observer.observe(isRootScroller(scroller) ? document.body : scroller, {
-        childList: true,
-        subtree: true,
-        characterData: true
-      });
-
-      const tick = () => {
-        if (settled) return;
-        const now = performance.now();
-        const h = scroller.scrollHeight;
-        if (h !== lastHeight) {
-          lastHeight = h;
-          lastChange = now;
-        }
-        repinIfNeeded();
-
-        if (earlyCheck && now - lastEarlyAt >= 140) {
-          lastEarlyAt = now;
-          try {
-            if (earlyCheck()) {
-              finish({ timedOut: false, ready: true, pins, earlyFound: true });
-              return;
-            }
-          } catch {
-            // ignore transient DOM errors while hydrating
-          }
-        }
-
-        const elapsed = now - start;
-        const quiet = now - lastChange >= quietMs;
-        const ready = viewportHasContent(scroller);
-        if (elapsed >= minMs && quiet && ready) {
-          finish({ timedOut: false, ready: true, pins });
-          return;
-        }
-        if (elapsed >= maxMs) {
-          finish({ timedOut: true, ready, pins });
-          return;
-        }
-        setTimeout(tick, 40);
-      };
-      setTimeout(tick, 40);
-    });
-  }
-
-  /**
-   * Waits (briefly) until the conversation has actually rendered and stopped changing size.
-   * Right after a page load ChatGPT is still mounting messages and measuring heights; sweeping
-   * (or trusting hint positions) in that window is what made the first attempt unreliable.
-   */
-  async function waitForConversationReady(token, maxMs = 8000) {
-    const start = performance.now();
-    let lastHeight = -1;
-    let stableSince = start;
-    while (performance.now() - start < maxMs) {
-      if (token !== navToken) return;
-      const sample = getRenderedTurnElements()[0] || null;
-      const container = sample ? findScrollContainer(sample) : null;
-      const height = container ? container.scrollHeight : -1;
-      const now = performance.now();
-      if (height !== lastHeight) {
-        lastHeight = height;
-        stableSince = now;
-      }
-      if (sample && now - stableSince >= 500) return;
-      await sleep(120);
-    }
-  }
-
-  /**
-   * One search round over the whole conversation.
-   *   careful = false : fast (large steps, short waits)
-   *   careful = true  : second look (small steps, longer waits, so messages that mount or fill in
-   *                     late cannot be scrolled past)
-   *
-   * Order: 1) saved-position hints (proportion first -- it survives ChatGPT re-estimating heights;
-   * the raw pixel value does not), 2) a window around each hint, 3) one pass from the very top to
-   * the bottom, always scrolling DOWN so the page loads messages in reading order.
-   *
-   * Nothing is ever skipped by pixel range: on a virtualized list heights change as messages are
-   * measured, so a pixel range scanned earlier no longer refers to the same messages.
-   */
-  async function sweepRound(bookmark, token, careful, roundNo) {
-    const refEl = getRenderedAssistantMessages()[0] || getRenderedTurnElements()[0] || null;
-    const scroller = findWorkingScroller(refEl);
-    if (!scroller) {
-      dbg('no-scroller');
-      return { notFound: true };
-    }
-    dbg('round-start', { round: roundNo, careful, scroller: describeEl(scroller) });
-
-    const prefix = careful ? 'Second look: ' : '';
-    const originalTop = scroller.scrollTop;
-    const startHeight = scroller.scrollHeight;
-    const vh = scroller.clientHeight;
-    // A viewport is always fully mounted, so tiles of ~0.9 viewport cover everything with a small overlap.
-    const minStep = Math.max(240, Math.floor(vh * 0.9));
-    const maxStepPx = careful ? vh * 2 : vh * 6;
-    const maxTop = () => Math.max(0, scroller.scrollHeight - vh);
-    const clamp = (y) => Math.max(0, Math.min(maxTop(), y));
-
-    const earlyCheck = () => {
-      if (bookmark.messageId && locateBookmarkCandidates(bookmark).length === 0) return false;
-      return isResolved(locateAndResolveBookmark(bookmark));
-    };
-
-    const settleFor = (y) => {
-      if (y <= 1) return careful ? { minMs: 500, quietMs: 600, maxMs: 5000, pinY: y, earlyCheck } : { minMs: 300, quietMs: 400, maxMs: 3500, pinY: y, earlyCheck }; // top: allow older-message loading
-      return careful ? { minMs: 250, quietMs: 300, maxMs: 4500, pinY: y, earlyCheck } : { pinY: y, earlyCheck };
-    };
-
-    const startedAt = performance.now();
-    const MAX_MS = 300000; // generous: the user can cancel at any time and sees live progress
-    const MAX_STEPS = 2000;
-    let totalSteps = 0;
-    let suspects = 0;
-
-    function outOfBudget() {
-      return performance.now() - startedAt > MAX_MS || ++totalSteps > MAX_STEPS;
-    }
-
-    /** Moves scroller to targetY, stepping across huge jumps so ChatGPT's virtualizer doesn't snap back. */
-    async function scrollToTarget(targetY) {
-      const dist = targetY - scroller.scrollTop;
-      if (Math.abs(dist) > vh * 6) {
-        const hops = Math.min(6, Math.ceil(Math.abs(dist) / (vh * 5)));
-        const startPos = scroller.scrollTop;
-        for (let i = 1; i < hops; i++) {
-          if (token !== navToken) return;
-          scroller.scrollTo({ top: startPos + (dist * i) / hops, behavior: 'instant' });
-          await nextFrame();
-        }
-      }
-      scroller.scrollTo({ top: targetY, behavior: 'instant' });
-    }
-
-    /** Scroll to y, wait for the page to settle, then try to resolve the bookmark. */
-    async function visitAt(y) {
-      const visitStart = performance.now();
-
-      await scrollToTarget(y);
-      if (token !== navToken) return { cancelled: true };
-      let settle = await waitForSettle(scroller, settleFor(y));
-      if (token !== navToken) return { cancelled: true };
-
-      // If viewport still has blank/loading gaps (e.g. slow network), hold here and give ChatGPT
-      // one extra settle window instead of scrolling past unloaded content (y <= 1 already waited 3.5s+).
-      if (y > 1 && settle && !settle.ready && !settle.earlyFound) {
-        showToast(`${prefix}Waiting for slow chat to load…`, 'info', 0);
-        settle = await waitForSettle(scroller, { minMs: 200, quietMs: 250, maxMs: 4500, pinY: y, earlyCheck });
-        if (token !== navToken) return { cancelled: true };
-      }
-
-      let actual = scroller.scrollTop;
-      const reachable = y <= maxTop() - 8 && y >= 0;
-      if (!settle?.earlyFound && reachable && Math.abs(actual - y) > 8) {
-        // The page did not go where we asked (or snapped back). Step there and re-settle.
-        dbg('scroll-refused', { wanted: Math.round(y), actual: Math.round(actual) });
-        await scrollToTarget(y);
-        if (token !== navToken) return { cancelled: true };
-        await waitForSettle(scroller, settleFor(y));
-        if (token !== navToken) return { cancelled: true };
-        actual = scroller.scrollTop;
-      }
-
-      const outcome = await tryResolveSettled(bookmark);
-      if (token !== navToken) return { cancelled: true };
-
-      const snap = snapshotMounted(scroller);
-      if (settle && (settle.timedOut || !settle.ready)) suspects++;
-      dbg('visit', {
-        wanted: Math.round(y),
-        actual: Math.round(actual),
-        mounted: snap.keys.size,
-        keys: Array.from(snap.keys).slice(0, 6).map((k) => String(k).slice(0, 12)),
-        span: Math.round(snap.span),
-        height: Math.round(scroller.scrollHeight),
-        ms: Math.round(performance.now() - visitStart),
-        pins: settle && settle.pins ? settle.pins : 0,
-        slow: settle && settle.timedOut ? 1 : 0,
-        idHits: lastResolveInfo ? lastResolveInfo.idCandidates : 0,
-        eval: lastResolveInfo ? lastResolveInfo.evaluated : 0,
-        statuses: lastResolveInfo ? lastResolveInfo.statuses : [],
-        result: outcome ? (outcome.found ? 'found' : 'changed') : 'miss'
-      });
-
-      if (outcome && outcome.found) return { found: outcome.found };
-      if (outcome && outcome.changed) {
-        try {
-          outcome.changed.assistantEl.scrollIntoView({ block: 'center', behavior: 'instant' });
-        } catch {
-          // Cosmetic only
-        }
-        return { changed: outcome.changed.resolution.reason };
-      }
-      return { snap, actual };
-    }
-
-    /** One monotone downward pass over [startY, endY]. */
-    async function pass(startY, endY, label, skipWindows = []) {
-      let y = clamp(startY);
-      let prevKeys = null;
-      let prevY = y;
-      let lastActual = null;
-      let jump = minStep;
-      let ceiling = maxStepPx; // largest jump we still trust; lowered whenever a jump leaves a gap
-      let goodStreak = 0;
-      let stalls = 0;
-      let atEnd = false;
-      let retreating = false;
-
-      while (!atEnd) {
-        if (outOfBudget()) return { exhausted: true, budget: true };
-
-        const limit = Math.min(endY, maxTop());
-        if (!careful && skipWindows.length > 0 && y < limit) {
-          const curH = scroller.scrollHeight;
-          const hit = skipWindows.find(
-            (w) =>
-              Math.abs(curH - w.height) <= vh * 0.25 &&
-              y >= w.start + vh * 0.5 &&
-              y < w.end - vh * 0.5
-          );
-          if (hit) {
-            prevKeys = null;
-            y = Math.min(limit, hit.end - vh * 0.5);
-          }
-        }
-        if (y >= limit) {
-          y = limit;
-          atEnd = true;
-        }
-
-        const res = await visitAt(y);
-        if (res.cancelled || res.found || res.changed) return res;
-
-        const pct = limit > 0 ? Math.min(99, Math.round((y / limit) * 100)) : 99;
-        showToast(`${prefix}${label} ${pct}%`, 'info', 0);
-
-        const snap = res.snap;
-
-        // A page that will not move forward (pinned to the bottom, wrong element, locked) would
-        // otherwise make us loop until the budget runs out.
-        if (!retreating) {
-          if (lastActual !== null && res.actual - lastActual < 4 && y - lastActual >= 8) stalls++;
-          else stalls = 0;
-          if (stalls >= 6) {
-            dbg('stuck', { at: Math.round(res.actual) });
-            return { exhausted: true, stuck: true };
-          }
-        }
-        retreating = false;
-
-        const overlaps = prevKeys === null || (snap.keys.size > 0 && setsIntersect(prevKeys, snap.keys));
-        if (!overlaps && jump > minStep) {
-          // Possible gap: we jumped past content that never got mounted. Back up, jump less,
-          // and remember that jumps this big are not safe here (no endless grow/fail cycle).
-          ceiling = Math.max(minStep, Math.floor(jump / 2));
-          jump = ceiling;
-          goodStreak = 0;
-          y = prevY + jump;
-          atEnd = false;
-          retreating = true;
-          continue;
-        }
-
-        prevKeys = snap.keys;
-        // Never let a refused/snapped-back scrollTop jump pass() forward past unvisited content.
-        const snappedFar = Math.abs(res.actual - y) > vh * 0.5;
-        const basePos = snappedFar ? y : res.actual;
-        prevY = basePos;
-        lastActual = res.actual;
-        if (++goodStreak >= 10) {
-          // Conditions may have improved (e.g. page finished loading): cautiously allow bigger jumps.
-          ceiling = Math.min(maxStepPx, Math.floor(ceiling * 1.5));
-          goodStreak = 0;
-        }
-        const spanStep = Math.floor(snap.span * 0.8);
-        jump = basePos <= 1 ? minStep : Math.max(minStep, Math.min(ceiling, spanStep, jump * 2));
-        y = basePos + jump;
-      }
-      return { exhausted: true };
-    }
-
-    // Disable browser scroll-anchoring during the sweep so ChatGPT's virtualizer cannot snap
-    // scrollTop back to the bottom while turns mount/unmount above.
-    const prevOverflowAnchor = scroller.style.overflowAnchor;
-    scroller.style.overflowAnchor = 'none';
-    try {
-      // Phase 1: saved-position hints. Proportion first (robust to re-estimated heights), then pixels.
-      const hints = [];
-      const addHint = (y) => {
-        const c = clamp(y);
-        if (!hints.some((h) => Math.abs(h - c) < vh)) hints.push(c);
-      };
-      if (typeof bookmark.scrollRatio === 'number') {
-        addHint(bookmark.scrollRatio * scroller.scrollHeight - vh / 2);
-      }
-      if (typeof bookmark.scrollOffsetPx === 'number') {
-        addHint(bookmark.scrollOffsetPx - vh / 2);
-      }
-      if (typeof bookmark.turnIndex === 'number' && bookmark.turnIndex <= 2) {
-        addHint(0);
-      }
-      dbg('hints', { count: hints.length, ratio: bookmark.scrollRatio, at: hints.map(Math.round) });
-
-      const windowPx = Math.max(vh * 6, scroller.scrollHeight * 0.04);
-      const verifiedWindows = [];
-      for (const h of hints) {
-        if (h > 1) {
-          showToast(`${prefix}Looking near where it was bookmarked…`, 'info', 0);
-          const hit = await visitAt(h);
-          if (hit.cancelled || hit.found || hit.changed) return hit;
-        }
-        const wStart = Math.max(0, h - windowPx);
-        const wEnd = h + windowPx;
-        const suspectsBefore = suspects;
-        const res = await pass(wStart, wEnd, 'Scanning near the bookmarked position…');
-        if (res.cancelled || res.found || res.changed) return res;
-        if (res.stuck) {
-          scroller.scrollTo({ top: originalTop, behavior: 'instant' });
-          return { notFound: true, stuck: true };
-        }
-        if (!careful && suspects === suspectsBefore) {
-          verifiedWindows.push({ start: wStart, end: wEnd, height: scroller.scrollHeight });
-        }
-      }
-
-      // Phase 2: the whole conversation, top -> bottom (skipping Phase 1 windows if clean & undrifted)
-      const res = await pass(0, Infinity, 'Searching the whole conversation…', verifiedWindows);
-      if (res.cancelled || res.found || res.changed) return res;
-
-      const drift = startHeight > 0 ? Math.abs(scroller.scrollHeight - startHeight) / startHeight : 0;
-      dbg('round-end', { round: roundNo, stuck: Boolean(res.stuck), budget: Boolean(res.budget), steps: totalSteps, suspects, drift: Math.round(drift * 100) / 100 });
-      scroller.scrollTo({ top: originalTop, behavior: 'instant' });
-      return { notFound: true, stuck: Boolean(res.stuck), suspects, drift };
-    } finally {
-      scroller.style.overflowAnchor = prevOverflowAnchor;
-    }
-  }
-
-  /**
-   * Finds a bookmarked passage in a virtualized conversation. If the first (fast) round does not
-   * find it, a second, careful round runs automatically -- the same thing that used to require
-   * clicking the bookmark again, because on a second attempt ChatGPT has already measured the
-   * messages and mounts them in time.
-   */
-  async function sweepForBookmark(bookmark, token) {
-    await waitForConversationReady(token);
-    if (token !== navToken) return { cancelled: true };
-
-    let result = await sweepRound(bookmark, token, false, 1);
-    if (result.notFound && !result.stuck && token === navToken) {
-      dbg('retry', { suspects: result.suspects, drift: result.drift });
-      showToast('Not found yet - taking a closer look…', 'info', 0);
-      await sleep(500);
-      if (token !== navToken) return { cancelled: true };
-      result = await sweepRound(bookmark, token, true, 2);
-    }
-    return result;
-  }
-
-  /**
-   * Full jump flow: resolve now, else sweep the conversation, then scroll + highlight.
-   */
-  async function runBookmarkJump(bookmark) {
-    if (!isExtensionEnabled) return;
-    const token = ++navToken;
-    dbgStart(bookmark);
-
-    let outcome = await tryResolveSettled(bookmark);
-    const didSweep = !outcome;
-
-    if (!outcome) {
-      isSearching = true;
-      showToast('Searching this long conversation for the passage…', 'info', 0);
-      try {
-        outcome = await sweepForBookmark(bookmark, token);
-      } finally {
-        isSearching = false;
-      }
-      if (token !== navToken || outcome.cancelled) {
-        dbg('end', { outcome: 'cancelled' });
-        hideToast();
-        return;
-      }
-    }
-
-    dbg('end', {
-      outcome: outcome.found ? 'found' : outcome.changed ? 'edited' : outcome.stuck ? 'stuck' : 'not-found'
-    });
-
-    if (outcome.changed) {
-      const reason = outcome.changed.resolution
-        ? outcome.changed.resolution.reason
-        : outcome.changed;
-      showToast(reason, 'warning');
-      return;
-    }
-
-    if (outcome.notFound && outcome.stuck) {
-      showToast(
-        'The conversation would not scroll, so the passage could not be searched for. Reload the page and try again (the sidebar "Debug info" button copies details if it keeps happening).',
-        'warning',
-        8000
-      );
-      return;
-    }
-
-    if (outcome.notFound) {
-      showToast(
-        'Could not find this passage after two passes through the whole conversation. The response may have been regenerated or deleted. If you think it is still there, wait for the chat to finish loading and try again.',
-        'warning',
-        8000
-      );
-      return;
-    }
-
-    hideToast();
-    const { assistantEl, resolution } = outcome.found;
-
-    const recenterScroller = findWorkingScroller(assistantEl);
-    const prevAnchor = recenterScroller ? recenterScroller.style.overflowAnchor : '';
-    if (recenterScroller) recenterScroller.style.overflowAnchor = 'none';
-
-    const rangeStats = (r) => {
-      try {
-        const b = r.getBoundingClientRect();
-        return {
-          rectTop: Math.round(b.top),
-          rectH: Math.round(b.height),
-          rects: r.getClientRects().length
-        };
-      } catch {
-        return { rectTop: null, rectH: null, rects: 0 };
-      }
-    };
-
-    const beforeCenterTop = recenterScroller ? Math.round(recenterScroller.scrollTop) : null;
-    const beforeCenterH = recenterScroller ? Math.round(recenterScroller.scrollHeight) : null;
-    scrollRangeToViewportCenter(resolution.range, assistantEl, { instant: didSweep });
-    let lastValidTop = recenterScroller ? recenterScroller.scrollTop : null;
-    dbg('post-center', {
-      beforeTop: beforeCenterTop,
-      beforeH: beforeCenterH,
-      afterTop: lastValidTop !== null ? Math.round(lastValidTop) : null,
-      ...rangeStats(resolution.range)
-    });
-
-    const startHighlight = (targetRange) => {
-      renderTemporaryHighlight(targetRange, () => {
-        const again = locateAndResolveBookmark(bookmark);
-        return isResolved(again) ? again.resolution.range : null;
-      });
-    };
-    startHighlight(resolution.range);
-
-    if (resolution.fingerprintChanged) {
-      showToast('Located passage (note: response was modified since bookmarking).', 'info');
-    }
-
-    // Virtualized lists measure neighbouring messages while/after we scroll, which often triggers
-    // a sudden snap back toward the bottom. Guard scroll events during stabilization so ChatGPT
-    // cannot yank the viewport away and unmount the target before recenter runs.
-    let guardActive = true;
-    let guardBusy = false;
-    let guardSnaps = 0;
-    const cancelGuard = () => { guardActive = false; };
-    const onPostCenterScroll = () => {
-      if (!guardActive || guardBusy || !recenterScroller || typeof lastValidTop !== 'number') return;
-      if (token !== navToken) { guardActive = false; return; }
-      const vh = recenterScroller.clientHeight || window.innerHeight;
-      if (Math.abs(recenterScroller.scrollTop - lastValidTop) <= vh * 0.5 || guardSnaps >= 25) return;
-      guardBusy = true;
-      try {
-        const again = locateAndResolveBookmark(bookmark);
-        if (isResolved(again)) {
-          scrollRangeToViewportCenter(again.resolution.range, again.assistantEl, { onlyIfOff: true, instant: true });
-          lastValidTop = recenterScroller.scrollTop;
-        } else {
-          recenterScroller.scrollTo({ top: lastValidTop, behavior: 'instant' });
-        }
-        guardSnaps++;
-      } finally {
-        guardBusy = false;
-      }
-    };
-    if (recenterScroller) {
-      recenterScroller.addEventListener('scroll', onPostCenterScroll, { passive: true });
-      window.addEventListener('wheel', cancelGuard, { passive: true, capture: true });
-      window.addEventListener('touchstart', cancelGuard, { passive: true, capture: true });
-    }
-
-    try {
-      for (let attempt = 0; attempt < 6; attempt++) {
-        await sleep(attempt === 0 ? 350 : 450);
-        if (token !== navToken || !guardActive) return;
-        const curTop = recenterScroller ? Math.round(recenterScroller.scrollTop) : null;
-        const curH = recenterScroller ? Math.round(recenterScroller.scrollHeight) : null;
-        const check = await tryResolveSettled(bookmark);
-        let again = check && check.found ? check.found : null;
-        let relocated = false;
-        if (!again) {
-          dbg('lost-after-center', { attempt, curTop, curH, lastValidTop: lastValidTop !== null ? Math.round(lastValidTop) : null, guardSnaps });
-          guardBusy = true;
-          try {
-            again = await relocateNearby(bookmark, token, lastValidTop);
-          } finally {
-            guardBusy = false;
-          }
-          if (!again) break;
-          relocated = true;
-        }
-        guardBusy = true;
-        const moved = scrollRangeToViewportCenter(again.resolution.range, again.assistantEl, {
-          onlyIfOff: !relocated,
-          instant: true
-        });
-        if (recenterScroller) lastValidTop = recenterScroller.scrollTop;
-        guardBusy = false;
-        if (moved || relocated) startHighlight(again.resolution.range);
-        dbg('recenter', {
-          attempt,
-          moved,
-          guardSnaps,
-          curTop,
-          curH,
-          newTop: recenterScroller ? Math.round(recenterScroller.scrollTop) : null,
-          ...rangeStats(again.resolution.range)
-        });
-        if (!moved && attempt >= 1) break;
-      }
-    } finally {
-      guardActive = false;
-      if (recenterScroller) {
-        recenterScroller.removeEventListener('scroll', onPostCenterScroll);
-        recenterScroller.style.overflowAnchor = prevAnchor;
-      }
-      window.removeEventListener('wheel', cancelGuard, true);
-      window.removeEventListener('touchstart', cancelGuard, true);
-    }
-  }
-
-  /**
-   * The passage was found, but while we centered it ChatGPT measured neighbouring messages and
-   * pushed it out of the mounted window. Look above and below the known position (and the
-   * bookmark's saved hints if ChatGPT expanded/collapsed turns) until it is mounted again.
-   */
-  async function relocateNearby(bookmark, token, anchorTop = null) {
-    const scroller = findWorkingScroller(null);
-    if (!scroller) return null;
-    const vh = scroller.clientHeight;
-    const base = typeof anchorTop === 'number' ? anchorTop : scroller.scrollTop;
-    const probes = [0, 0.7, -0.7, 1.4, -1.4, 2.5, -2.5, 4, -4].map((m) =>
-      Math.max(0, Math.min(scroller.scrollHeight - vh, base + m * vh))
-    );
-    if (typeof bookmark.scrollOffsetPx === 'number') {
-      probes.push(Math.max(0, Math.min(scroller.scrollHeight - vh, bookmark.scrollOffsetPx - vh / 2)));
-    }
-    const seenTargets = [];
-    for (const y of probes) {
-      if (token !== navToken) return null;
-      if (seenTargets.some((t) => Math.abs(t - y) < vh * 0.4)) continue;
-      seenTargets.push(y);
-      scroller.scrollTo({ top: y, behavior: 'instant' });
-      const settle = await waitForSettle(scroller, { minMs: 150, quietMs: 180, maxMs: 2200, pinY: y });
-      const outcome = await tryResolveSettled(bookmark);
-      dbg('relocate-probe', {
-        wanted: Math.round(y),
-        actual: Math.round(scroller.scrollTop),
-        height: Math.round(scroller.scrollHeight),
-        pins: settle && settle.pins ? settle.pins : 0,
-        idHits: lastResolveInfo ? lastResolveInfo.idCandidates : 0,
-        statuses: lastResolveInfo ? lastResolveInfo.statuses : [],
-        found: Boolean(outcome && outcome.found)
-      });
-      if (outcome && outcome.found) return outcome.found;
-    }
-    scroller.scrollTo({ top: base, behavior: 'instant' });
-    return null;
-  }
-
-  async function navigateToBookmark(bookmark) {
-    if (!isExtensionEnabled) return;
-    if (belongsToCurrentChat(bookmark)) {
-      await runBookmarkJump(bookmark);
-      return;
-    }
-
-    const chatId = bookmark.conversationId || bookmark.conversationIds[0] || null;
-    if (!chatId) {
-      showToast(
-        'This bookmark is not linked to a saved chat yet. Open the chat it came from once and it will attach itself - or use "Move here" inside the right chat.',
-        'warning',
-        7000
-      );
-      return;
-    }
-
-    const targetPath =
-      bookmark.conversationPath && bookmark.conversationPath.includes('/c/' + chatId)
-        ? bookmark.conversationPath
-        : `/c/${chatId}`;
-
-    await setPendingJump(bookmark.id);
-    window.location.href = `https://chatgpt.com${targetPath}`;
-  }
-
-  /** Returns true if it scrolled, false if the passage was already (close enough to) centered. */
-  function scrollRangeToViewportCenter(range, assistantEl, options = {}) {
-    const { onlyIfOff = false, instant = false } = options;
-    const behavior = instant ? 'instant' : 'smooth';
-    const scrollContainer = findWorkingScroller(assistantEl);
-    const rect = range.getBoundingClientRect();
-
-    if (
-      scrollContainer &&
-      scrollContainer !== document.documentElement &&
-      scrollContainer !== document.body &&
-      scrollContainer !== document.scrollingElement
-    ) {
-      const containerRect = scrollContainer.getBoundingClientRect();
-      const offCenter =
-        rect.top + rect.height / 2 - (containerRect.top + containerRect.height / 2);
-      if (onlyIfOff && Math.abs(offCenter) < 80) return false;
-
-      const rangeCenterInContainer =
-        rect.top - containerRect.top + scrollContainer.scrollTop + rect.height / 2;
-      const targetScrollTop = Math.max(
-        0,
-        rangeCenterInContainer - containerRect.height / 2
-      );
-
-      scrollContainer.scrollTo({
-        top: targetScrollTop,
-        behavior
-      });
-    } else {
-      const offCenter = rect.top + rect.height / 2 - window.innerHeight / 2;
-      if (onlyIfOff && Math.abs(offCenter) < 80) return false;
-
-      const absoluteTop = window.scrollY + rect.top + rect.height / 2;
-      const targetTop = Math.max(0, absoluteTop - window.innerHeight / 2);
-      window.scrollTo({
-        top: targetTop,
-        behavior
-      });
-    }
-    return true;
-  }
-
   function clearTemporaryHighlight() {
     if (highlightCleanupTimer) {
       clearTimeout(highlightCleanupTimer);
       highlightCleanupTimer = null;
     }
+    if (highlightFadeTimer) {
+      clearTimeout(highlightFadeTimer);
+      highlightFadeTimer = null;
+    }
+    if (highlightReresolveTimer) {
+      clearInterval(highlightReresolveTimer);
+      highlightReresolveTimer = null;
+    }
     if (highlightRafId) {
       cancelAnimationFrame(highlightRafId);
       highlightRafId = null;
     }
+    if (highlightDetachListeners) {
+      highlightDetachListeners();
+      highlightDetachListeners = null;
+    }
     if (highlightLayerEl) {
+      highlightLayerEl.classList.remove('is-fading');
       highlightLayerEl.innerHTML = '';
     }
   }
 
   /**
+   * Event-driven highlight overlay: measures Range rects only on initial render and on
+   * scroll/resize (coalesced with rAF), letting CSS handle the pulse and fade-out on the
+   * compositor instead of calling getClientRects() every frame while idle.
+   *
    * @param {Range} initialRange
    * @param {() => (Range|null)} [reresolve] Optional: called when the range loses its layout
    *   (React re-rendered / virtualizer remounted the nodes) to obtain a fresh Range.
@@ -3424,43 +1950,34 @@
     clearTemporaryHighlight();
 
     let range = initialRange;
-    let lastReresolveAt = 0;
-    const startTime = performance.now();
+    const FADE_AT_MS = 2100;
     const DURATION_MS = 3000;
 
-    function updateBoxes(now) {
-      const elapsed = now - startTime;
-      if (elapsed >= DURATION_MS) {
-        highlightLayerEl.innerHTML = '';
-        highlightRafId = null;
-        return;
-      }
-
-      let clientRects = Array.from(range.getClientRects()).filter(
+    function readVisibleRects() {
+      let rects = Array.from(range.getClientRects()).filter(
         (r) => r.width > 1 && r.height > 1
       );
-
-      if (clientRects.length === 0 && reresolve && now - lastReresolveAt > 250) {
-        lastReresolveAt = now;
+      if (rects.length === 0 && reresolve) {
         try {
           const fresh = reresolve();
           if (fresh) {
             range = fresh;
-            clientRects = Array.from(range.getClientRects()).filter(
+            rects = Array.from(range.getClientRects()).filter(
               (r) => r.width > 1 && r.height > 1
             );
           }
         } catch {
-          // Keep animating; try again on the next interval
+          // Keep current state; retry on next scroll or interval tick
         }
       }
+      return rects.filter((r) => !(r.bottom < 0 || r.top > window.innerHeight));
+    }
 
-      let opacity = 1;
-      if (elapsed > 2100) {
-        opacity = Math.max(0, 1 - (elapsed - 2100) / 900);
-      }
+    function updateBoxes() {
+      highlightRafId = null;
+      if (!highlightLayerEl) return;
 
-      const visibleRects = clientRects.filter((r) => !(r.bottom < 0 || r.top > window.innerHeight));
+      const visibleRects = readVisibleRects();
       while (highlightLayerEl.children.length < visibleRects.length) {
         const box = document.createElement('div');
         box.className = 'cgpt-bm-highlight-rect';
@@ -3469,25 +1986,49 @@
       while (highlightLayerEl.children.length > visibleRects.length) {
         highlightLayerEl.lastElementChild.remove();
       }
-      const opacityStr = opacity.toFixed(3);
       for (let i = 0; i < visibleRects.length; i++) {
         const r = visibleRects[i];
         const box = highlightLayerEl.children[i];
         box.style.transform = `translate3d(${Math.round(r.left - 2)}px, ${Math.round(r.top - 1)}px, 0)`;
         box.style.width = `${Math.round(r.width + 4)}px`;
         box.style.height = `${Math.round(r.height + 2)}px`;
-        box.style.opacity = opacityStr;
       }
+    }
 
+    function scheduleUpdate() {
+      if (highlightRafId !== null) return;
       highlightRafId = requestAnimationFrame(updateBoxes);
     }
 
-    highlightRafId = requestAnimationFrame(updateBoxes);
+    const onScrollOrResize = (e) => {
+      if (e && e.target && e.target.closest && e.target.closest('[data-cgpt-bm-ui="true"]')) {
+        return;
+      }
+      scheduleUpdate();
+    };
+
+    window.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true });
+    window.addEventListener('resize', onScrollOrResize, { passive: true });
+    highlightDetachListeners = () => {
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+
+    updateBoxes();
+
+    if (reresolve) {
+      highlightReresolveTimer = setInterval(() => {
+        if (!range.getClientRects().length) scheduleUpdate();
+      }, 300);
+    }
+
+    highlightFadeTimer = setTimeout(() => {
+      if (highlightLayerEl) highlightLayerEl.classList.add('is-fading');
+    }, FADE_AT_MS);
+
     highlightCleanupTimer = setTimeout(() => {
-      if (highlightRafId) cancelAnimationFrame(highlightRafId);
-      highlightRafId = null;
-      if (highlightLayerEl) highlightLayerEl.innerHTML = '';
-    }, DURATION_MS + 60);
+      clearTemporaryHighlight();
+    }, DURATION_MS);
   }
 
   async function checkPendingCrossConversationJump() {
@@ -3548,7 +2089,7 @@
         await refreshBookmarkList();
       }
     } catch (err) {
-      console.warn('[ChatGPT Text Bookmarker] Identity check failed:', err);
+      console.warn('[Pinpoint] Identity check failed:', err);
       lastReconcileKey = ''; // try again next tick
     } finally {
       identityBusy = false;
@@ -3580,8 +2121,7 @@
   }
 
   function stopActiveRuntime() {
-    navToken++;
-    isSearching = false;
+    bookmarkNavigator.cancelActiveSearch();
     if (selectionDebounceTimer) {
       clearTimeout(selectionDebounceTimer);
       selectionDebounceTimer = null;
@@ -3627,7 +2167,7 @@
     if (!isExtensionEnabled) return;
     lastHref = window.location.href;
     currentConversationId = getUrlChatId();
-    if (!identityIntervalId) {
+    if (!identityIntervalId && !document.hidden) {
       identityIntervalId = setInterval(identityTick, 600);
     }
     await refreshBookmarkList();
@@ -3645,7 +2185,7 @@
       try {
         await setSetting('enabled', target);
       } catch (err) {
-        console.warn('[ChatGPT Text Bookmarker] Could not save enabled state:', err);
+        console.warn('[Pinpoint] Could not save enabled state:', err);
       }
     }
     if (!isExtensionEnabled) {
@@ -3729,11 +2269,11 @@
     // sweeping a long conversation for a bookmark, stop immediately and give control back.
     // (Our own programmatic scrolling does not fire these events.)
     const cancelSearchOnUserInput = (e) => {
-      if (!isExtensionEnabled || !isSearching) return;
+      if (!isExtensionEnabled || !bookmarkNavigator.isBusy()) return;
       if (e.target && e.target.closest && e.target.closest('[data-cgpt-bm-ui="true"]')) {
         return;
       }
-      navToken++;
+      bookmarkNavigator.cancelActiveSearch();
     };
     window.addEventListener('wheel', cancelSearchOnUserInput, { passive: true, capture: true });
     window.addEventListener('touchstart', cancelSearchOnUserInput, {
@@ -3783,6 +2323,21 @@
       window.navigation.addEventListener('navigatesuccess', handleUrlChange);
     }
     window.addEventListener('popstate', handleUrlChange);
+
+    // Pause background polling when tab is hidden to eliminate idle wake-ups
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (identityIntervalId) {
+          clearInterval(identityIntervalId);
+          identityIntervalId = null;
+        }
+      } else if (isExtensionEnabled) {
+        if (!identityIntervalId) {
+          identityIntervalId = setInterval(identityTick, 600);
+        }
+        identityTick();
+      }
+    });
   }
 
   async function init() {

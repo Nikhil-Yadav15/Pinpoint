@@ -171,12 +171,18 @@
     const seen = new Set();
     const results = [];
 
-    function addCandidate(el) {
+    function addCandidate(el, promoted) {
       if (!el || seen.has(el)) return;
-      // Avoid adding both an outer turn container and an inner assistant container for the same message
-      for (const existing of seen) {
-        if (existing.contains(el) || el.contains(existing)) {
-          return;
+      // Fast O(depth) ancestor check: skip if any already-accepted node encloses `el`
+      let parent = el.parentElement;
+      while (parent) {
+        if (seen.has(parent)) return;
+        parent = parent.parentElement;
+      }
+      // Only check descendants when `el` was promoted above the matched marker node
+      if (promoted) {
+        for (let i = 0; i < results.length; i++) {
+          if (el.contains(results[i])) return;
         }
       }
       seen.add(el);
@@ -188,7 +194,7 @@
     for (const node of directMatches) {
       const resolved = resolveContentRootFromAssistantNode(node);
       if (resolved) {
-        addCandidate(resolved);
+        addCandidate(resolved, resolved !== node);
       }
     }
 
@@ -203,7 +209,7 @@
         turn.matches(USER_UNIT_QUERY) ||
         (Boolean(turn.querySelector(USER_UNIT_QUERY)) && !turn.querySelector(ASSISTANT_UNIT_QUERY));
       if (!isUserOnly && (turn.textContent || '').trim().length > 0) {
-        addCandidate(turn);
+        addCandidate(turn, false);
       }
     }
 

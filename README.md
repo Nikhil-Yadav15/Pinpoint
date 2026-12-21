@@ -16,8 +16,12 @@ Pinpoint anchors directly to message IDs and navigates ChatGPT's virtual scrolle
 
 - **Select & Pin**: Highlight any text in an assistant response and click the floating bookmark button.
 - **Deep Jumps**: Scrolls directly to your passage, even in long conversations where ChatGPT unloads off-screen messages.
-- **Passage Highlight**: Pulses an emerald glow over the target text so you never lose your place.
-- **Collections**: Group bookmarks across chats (e.g. `Regex`, `Math`, `Prompts`) to organize your notes.
+- **Passage Highlight**: Pulses an emerald glow over the target text so you never lose your place (compositor-only, event-driven so it stays light on CPU/GPU).
+- **Math Rendering**: Displays saved LaTeX and KaTeX formulas as native MathML in the sidebar.
+- **Collections & Bulk Select**: Group bookmarks across chats (e.g. `Regex`, `Math`, `Prompts`), search in memory, group by chat, and multi-select bookmarks in the current chat to file them together.
+- **Page Health Check**: Built-in read-only self-check (plus opt-in debug info with no chat text) to spot when ChatGPT changes its DOM.
+- **Backup & Restore**: Export/import all bookmarks and collections as JSON without overwriting existing entries.
+- **On/Off Switch**: Pause selection detection, chat linking, and page checks across tabs in one click.
 - **100% Local**: No accounts, no backend, no telemetry. Everything lives in your browser's local storage.
 
 ### Install
@@ -26,3 +30,24 @@ Pinpoint anchors directly to message IDs and navigates ChatGPT's virtual scrolle
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and choose this folder.
 4. Open [chatgpt.com](https://chatgpt.com), select any response text, and click the bookmark button.
+
+### Architecture
+
+Zero-build Manifest V3 extension with modular content scripts:
+
+- `selectors.js` — Centralized ChatGPT DOM selectors and scroller lookup.
+- `storage.js` — Per-record `chrome.storage.local` store (with IndexedDB fallback), append-only links, collections, v1→v2 migration, and backup/restore.
+- `identity.js` — SPA chat identity tracker so URL/DOM transitions never misfile bookmarks.
+- `health.js` — Read-only page compatibility check.
+- `anchorEngine.js` — FNV-1a response fingerprinting, normalized text mapping, and context-scored Range reconstruction.
+- `mathRenderer.js` — CSP-safe LaTeX/KaTeX → native MathML quote renderer.
+- `navigator.js` — Virtualization-aware sweep navigation, scroller probing, and structural diagnostics.
+- `content.js` — Extension UI, selection listeners, event-driven highlight overlay, and lifecycle wiring.
+
+### Tests
+
+Run the dependency-free unit tests with Node.js:
+
+```bash
+node --test tests/*.test.js
+```

@@ -76,6 +76,7 @@
   pointer-events: none;
   z-index: 2147483635;
   overflow: hidden;
+  contain: layout style;
 }
 
 .cgpt-bm-highlight-rect {
@@ -83,28 +84,32 @@
   top: 0;
   left: 0;
   pointer-events: none;
-  background-color: rgba(16, 163, 127, 0.24);
+  background-color: rgba(16, 163, 127, 0.28);
   border-bottom: 2px solid rgba(16, 163, 127, 0.85);
   border-radius: 4px;
-  box-shadow: 0 0 12px rgba(16, 163, 127, 0.25);
-  animation: cgpt-bm-amber-pulse 1.6s ease-in-out infinite;
-  will-change: transform, opacity;
+  box-shadow: 0 0 12px rgba(16, 163, 127, 0.28);
+  animation: cgpt-bm-amber-pulse 1.5s ease-in-out infinite;
+  transition: opacity 0.85s ease-out;
+}
+
+.cgpt-bm-highlight-layer.is-fading .cgpt-bm-highlight-rect {
+  animation: none;
+  opacity: 0;
 }
 
 #cgpt-bm-root.cgpt-bm-dark .cgpt-bm-highlight-rect {
-  background-color: rgba(16, 163, 127, 0.28);
+  background-color: rgba(16, 163, 127, 0.34);
   border-bottom-color: #10a37f;
-  box-shadow: 0 0 16px rgba(16, 163, 127, 0.35);
+  box-shadow: 0 0 14px rgba(16, 163, 127, 0.34);
 }
 
+/* Compositor-only opacity pulse (avoids repainting box-shadow every frame) */
 @keyframes cgpt-bm-amber-pulse {
   0%, 100% {
-    background-color: rgba(16, 163, 127, 0.22);
-    box-shadow: 0 0 8px rgba(16, 163, 127, 0.18);
+    opacity: 0.62;
   }
   50% {
-    background-color: rgba(16, 163, 127, 0.38);
-    box-shadow: 0 0 16px rgba(16, 163, 127, 0.4);
+    opacity: 1;
   }
 }
 
@@ -122,8 +127,6 @@
   border-radius: 9999px;
   border: 1px solid var(--cgpt-bm-border);
   background-color: var(--cgpt-bm-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   color: var(--cgpt-bm-text);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.1);
   font-size: 12.5px;
@@ -224,6 +227,7 @@
   transform: translate3d(14px, 0, 0);
   transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   overflow: hidden;
+  contain: layout style paint;
 }
 
 .cgpt-bm-sidebar.is-open {
@@ -320,7 +324,7 @@
   border-radius: var(--cgpt-bm-radius-sm);
   cursor: pointer;
   font-variant-numeric: tabular-nums;
-  transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.16s cubic-bezier(0.16, 1, 0.3, 1), color 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s cubic-bezier(0.16, 1, 0.3, 1);
   white-space: nowrap;
 }
 
@@ -418,7 +422,7 @@
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .cgpt-bm-chip:hover {
@@ -822,19 +826,32 @@
 
 .cgpt-bm-health-dot[data-status="healthy"] {
   background-color: var(--cgpt-bm-ok);
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.55);
+}
+
+/* Compositor-only radar ripple via pseudo-element transform + opacity */
+.cgpt-bm-health-dot[data-status="healthy"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background-color: rgba(16, 185, 129, 0.55);
+  pointer-events: none;
   animation: cgpt-bm-radar-pulse 2.2s infinite ease-out;
 }
 
 @keyframes cgpt-bm-radar-pulse {
   0% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+    transform: scale(1);
+    opacity: 0.75;
   }
   70% {
-    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0);
+    transform: scale(2.4);
+    opacity: 0;
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+    transform: scale(2.4);
+    opacity: 0;
   }
 }
 
@@ -1009,7 +1026,7 @@
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .cgpt-bm-btn:hover:not(:disabled) {
@@ -1251,6 +1268,11 @@
   .cgpt-bm-item,
   .cgpt-bm-group-chevron {
     transition: none;
+  }
+
+  .cgpt-bm-highlight-rect,
+  .cgpt-bm-health-dot[data-status="healthy"]::after {
+    animation: none;
   }
 }
 

@@ -27,6 +27,8 @@
         "identity.js",
         "health.js",
         "anchorEngine.js",
+        "mathRenderer.js",
+        "navigator.js",
         "content.js"
       ],
       "css": [

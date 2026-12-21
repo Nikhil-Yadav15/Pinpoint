@@ -34,10 +34,8 @@
   /**
    * Checks whether a Text node should be excluded from the response text map.
    */
-  function isNodeExcluded(textNode, rootEl) {
+  function isNodeExcluded(textNode, rootEl, excludedSelector) {
     let el = textNode.parentElement;
-    const excludedSelector =
-      window.CGPTBookmarkerSelectors.SELECTORS.excludedSubtrees.join(', ');
 
     while (el && el !== rootEl) {
       if (el.matches && el.matches(excludedSelector)) {
@@ -59,6 +57,8 @@
   function buildResponseTextMap(containerEl) {
     const entries = [];
     let rawText = '';
+    const excludedSelector =
+      window.CGPTBookmarkerSelectors.SELECTORS.excludedSubtrees.join(', ');
 
     const walker = document.createTreeWalker(
       containerEl,
@@ -68,7 +68,7 @@
           if (!node.nodeValue || node.nodeValue.length === 0) {
             return NodeFilter.FILTER_SKIP;
           }
-          if (isNodeExcluded(node, containerEl)) {
+          if (isNodeExcluded(node, containerEl, excludedSelector)) {
             return NodeFilter.FILTER_REJECT;
           }
           return NodeFilter.FILTER_ACCEPT;
