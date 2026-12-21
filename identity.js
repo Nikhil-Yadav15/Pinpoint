@@ -152,7 +152,7 @@
    *  - a bookmark with no chat yet adopts this chat
    *  - the stored chat title is refreshed (cosmetic only: identity never depends on the title)
    */
-  function computeIdentityPatches(bookmarks, snap, pathname) {
+  function computeIdentityPatches(bookmarks, snap, pathname, genericTitle = GENERIC_TITLE) {
     const patches = {};
     if (!snap || !snap.strong || !snap.urlId) return patches;
 
@@ -175,7 +175,7 @@
         belongsHere &&
         snap.titleFresh &&
         snap.title &&
-        snap.title !== GENERIC_TITLE &&
+        snap.title !== genericTitle &&
         bm.conversationTitle !== snap.title &&
         (bm.conversationId === snap.urlId || patch.conversationId === snap.urlId)
       ) {

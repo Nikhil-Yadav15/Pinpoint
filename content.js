@@ -17,9 +17,13 @@
   window.__CGPT_TEXT_BOOKMARKER_LOADED__ = true;
 
   const {
+    provider = 'chatgpt',
+    genericTitle = 'ChatGPT Conversation',
+    healthStateKey = 'health',
     getUrlChatId,
     getMountedMessageIds,
     getConversationTitle,
+    findSharedTurnContainer,
     getAllAssistantMessages,
     getRenderedAssistantMessages,
     getRenderedTurnElements,
@@ -100,6 +104,7 @@
    * made in this very page session and not yet linked to any chat belong here.
    */
   function belongsToCurrentChat(bm) {
+    if (bm.provider && bm.provider !== provider) return false;
     if (currentConversationId) return bm.conversationIds.includes(currentConversationId);
     return bm.conversationIds.length === 0 && bm.sessionId === SESSION_ID;
   }
@@ -107,7 +112,7 @@
   function otherChatLabel(bm) {
     if (bm.conversationIds.length === 0) return 'Not linked to a chat yet';
     const title = (bm.conversationTitle || '').trim();
-    if (!title || title === 'ChatGPT Conversation') return 'Other chat';
+    if (!title || title === genericTitle) return 'Other chat';
     return 'Other chat: ' + (title.length > 26 ? title.slice(0, 25) + '…' : title);
   }
   let selectionDebounceTimer = null;
@@ -589,12 +594,10 @@
         resolvedAssistantEl = startAssistant;
       } else if (endAssistant.contains(startAssistant)) {
         resolvedAssistantEl = endAssistant;
-      } else {
-        // Check if both belong to the same [data-turn-key] turn container
-        const startTurn = startAssistant.closest('[data-turn-key]');
-        const endTurn = endAssistant.closest('[data-turn-key]');
-        if (startTurn && startTurn === endTurn) {
-          resolvedAssistantEl = startTurn;
+      } else if (findSharedTurnContainer) {
+        const sharedTurn = findSharedTurnContainer(startAssistant, endAssistant);
+        if (sharedTurn) {
+          resolvedAssistantEl = sharedTurn;
         }
       }
     } else if (startAssistant && !endAssistant) {
@@ -699,6 +702,7 @@
     }
 
     anchor.sessionId = SESSION_ID;
+    anchor.provider = provider;
 
     let bookmark;
     let isDuplicate;
@@ -922,7 +926,7 @@
       const name = newInput.value;
       if (!name.trim()) return;
       try {
-        const { collection } = await createCollection(name);
+        const { collection } = await createCollection(name, provider);
         await bulkAddToCollection(collection.id, collection.name);
       } catch (err) {
         showToast(errText(err), 'warning', 4500);
@@ -995,7 +999,7 @@
     currentConversationId = getUrlChatId();
     let library;
     try {
-      library = await getLibrary();
+      library = await getLibrary(provider);
     } catch (err) {
       console.warn('[Pinpoint] Could not read bookmarks:', err);
       if (isExtensionEnabled) {
@@ -1157,7 +1161,7 @@
 
       const titleEl = document.createElement('span');
       titleEl.className = 'cgpt-bm-group-title';
-      const known = items.map((b) => (b.conversationTitle || '').trim()).find((t) => t && t !== 'ChatGPT Conversation');
+      const known = items.map((b) => (b.conversationTitle || '').trim()).find((t) => t && t !== genericTitle);
       titleEl.textContent = key === 'unlinked' ? 'Not linked to a chat yet' : known || 'Untitled chat';
 
       const count = document.createElement('span');
@@ -1429,7 +1433,7 @@
       placeholder: 'Collection name',
       replaceEl: e.currentTarget,
       onSubmit: async (name) => {
-        const { collection } = await createCollection(name);
+        const { collection } = await createCollection(name, provider);
         activeCollectionId = collection.id;
         await refreshBookmarkList();
       }
@@ -1592,7 +1596,7 @@
       const name = newInput.value;
       if (!name.trim()) return;
       try {
-        const { collection } = await createCollection(name);
+        const { collection } = await createCollection(name, provider);
         await addToCollection(collection.id, bm.id);
         newInput.value = '';
         await refreshBookmarkList();
@@ -1695,7 +1699,7 @@
     try {
       const result = await Health.runChecks(healthDeps(), { full });
       lastHealthResult = result;
-      healthState = await Health.recordResult(window.CGPTBookmarkerStorage, result, extensionVersion());
+      healthState = await Health.recordResult(window.CGPTBookmarkerStorage, result, extensionVersion(), healthStateKey);
     } catch (err) {
       console.warn('[Pinpoint] Page check failed:', err);
     } finally {
@@ -1731,7 +1735,7 @@
 
   async function loadHealthState() {
     if (!Health) return;
-    healthState = await Health.loadState(window.CGPTBookmarkerStorage);
+    healthState = await Health.loadState(window.CGPTBookmarkerStorage, healthStateKey);
     updateHealthIndicators();
   }
 
@@ -2032,7 +2036,7 @@
   }
 
   async function checkPendingCrossConversationJump() {
-    const pendingBookmark = await consumePendingJump();
+    const pendingBookmark = await consumePendingJump(provider);
     if (!pendingBookmark) return;
 
     toggleSidebar(true);
@@ -2081,9 +2085,9 @@
       if (key === lastReconcileKey) return;
       lastReconcileKey = key;
 
-      const all = await getAllBookmarks();
+      const all = await getAllBookmarks(provider);
       if (!isExtensionEnabled) return;
-      const patches = computeIdentityPatches(all, snap, window.location.pathname);
+      const patches = computeIdentityPatches(all, snap, window.location.pathname, genericTitle);
       if (Object.keys(patches).length > 0 && isExtensionEnabled) {
         await updateBookmarks(patches);
         await refreshBookmarkList();
@@ -2150,7 +2154,11 @@
     if (!isExtensionEnabled) return;
     syncThemeClass();
     if (themeObserver) {
-      themeObserver.observe(document.documentElement, {
+      const themeTarget =
+        typeof window.CGPTBookmarkerSelectors.getThemeTarget === 'function'
+          ? window.CGPTBookmarkerSelectors.getThemeTarget()
+          : document.documentElement;
+      themeObserver.observe(themeTarget, {
         attributes: true,
         attributeFilter: ['class', 'style', 'data-theme']
       });

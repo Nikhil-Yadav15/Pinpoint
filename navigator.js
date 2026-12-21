@@ -44,16 +44,6 @@
     return (bookmark.normalizedText || bookmark.selectedText || '').replace(/\s+/g, '').slice(0, 24);
   }
 
-  function messageKey(el) {
-    const idEl =
-      el.closest('[data-chatgpt-search-message-ids]') ||
-      el.querySelector('[data-chatgpt-search-message-ids]');
-    if (idEl) return idEl.getAttribute('data-chatgpt-search-message-ids');
-    const turn = el.closest('[data-turn-key]') || el.querySelector('[data-turn-key]');
-    if (turn) return turn.getAttribute('data-turn-key');
-    return 'txt:' + (el.textContent || '').trim().slice(0, 80);
-  }
-
   function setsIntersect(a, b) {
     for (const k of a) if (b.has(k)) return true;
     return false;
@@ -101,6 +91,10 @@
    */
   function createNavigator(deps) {
     const {
+      provider = 'chatgpt',
+      scrollHostQuery = '[data-mcp-app-scroll-host], [data-app-action-timeline-scroll]',
+      getMessageKey,
+      buildChatUrl,
       getAllAssistantMessages,
       getRenderedAssistantMessages,
       getRenderedTurnElements,
@@ -108,6 +102,7 @@
       locateBookmarkCandidates,
       findScrollContainer
     } = deps.selectors;
+    const messageKey = getMessageKey;
     const { resolveBookmarkRange } = deps.engine;
     const { setPendingJump } = deps.storage;
     const {
@@ -182,9 +177,9 @@
           if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') add(p);
         }
       }
-      document
-        .querySelectorAll('[data-mcp-app-scroll-host], [data-app-action-timeline-scroll]')
-        .forEach(add);
+      if (scrollHostQuery) {
+        document.querySelectorAll(scrollHostQuery).forEach(add);
+      }
       add(document.scrollingElement);
 
       const results = [];
@@ -277,8 +272,7 @@
         (m) => m === el || m.contains(el) || el.contains(m)
       );
       if (!isMessage) return false;
-      const hostSelector = '[data-mcp-app-scroll-host], [data-app-action-timeline-scroll]';
-      return !document.querySelector(hostSelector) || Boolean(el.closest(hostSelector));
+      return !scrollHostQuery || !document.querySelector(scrollHostQuery) || Boolean(el.closest(scrollHostQuery));
     }
 
     function locateAndResolveBookmark(bookmark) {
@@ -1060,13 +1054,10 @@
         return;
       }
 
-      const targetPath =
-        bookmark.conversationPath && bookmark.conversationPath.includes('/c/' + chatId)
-          ? bookmark.conversationPath
-          : `/c/${chatId}`;
+      const targetUrl = buildChatUrl(chatId, bookmark.conversationPath);
 
-      await setPendingJump(bookmark.id);
-      window.location.href = `https://chatgpt.com${targetPath}`;
+      await setPendingJump(bookmark.id, provider);
+      window.location.href = targetUrl;
     }
 
     function cancelActiveSearch() {

@@ -168,14 +168,23 @@
     return 4294967296 * (2097151 & h2) + (h1 >>> 0);
   }
 
+  const DEFAULT_PROVIDER = 'chatgpt';
+
+  function recordProvider(raw) {
+    return raw && typeof raw.provider === 'string' && raw.provider ? raw.provider : DEFAULT_PROVIDER;
+  }
+
   /** Same passage in the same message -> same id, from any tab, any time. */
   function bookmarkIdFor(a) {
+    const provider = recordProvider(a);
     const anchorKey =
       a.messageId ||
       a.turnKey ||
       a.searchUnitKey ||
       'conv:' + (a.conversationId || 'none') + ':' + (typeof a.turnIndex === 'number' ? a.turnIndex : -1);
-    const raw = [anchorKey, a.startOffset, a.endOffset, a.selectedText].join('\u0001');
+    // Keep ChatGPT's exact legacy hash input so existing bookmarks are always idempotent
+    const scopedKey = provider === DEFAULT_PROVIDER ? anchorKey : `${provider}:${anchorKey}`;
+    const raw = [scopedKey, a.startOffset, a.endOffset, a.selectedText].join('\u0001');
     return 'bm_' + hash53(raw).toString(36);
   }
 
@@ -197,6 +206,7 @@
 
     return {
       ...raw,
+      provider: recordProvider(raw),
       conversationId: primary,
       conversationIds: [...new Set(ids)],
       sessionId: raw.sessionId || null,
@@ -293,10 +303,11 @@
     return list;
   }
 
-  /** All bookmarks, newest first. */
-  async function getAllBookmarks() {
+  /** All bookmarks, newest first. Optionally scoped to a single provider (e.g. 'chatgpt'). */
+  async function getAllBookmarks(provider) {
     await ensureMigrated();
-    return bookmarksFromItems(await kv.getAll());
+    const list = bookmarksFromItems(await kv.getAll());
+    return provider ? list.filter((bm) => bm.provider === provider) : list;
   }
 
   // ---------------------------------------------------------------------------
@@ -328,13 +339,16 @@
     return byCollection;
   }
 
-  function collectionsFromItems(items, bookmarkIds) {
+  function collectionsFromItems(items, bookmarkIds, provider) {
     const members = collectionMembers(items);
     const list = [];
     for (const [key, value] of Object.entries(items)) {
       if (!key.startsWith(COL_PREFIX) || !value || !value.id || typeof value.name !== 'string') continue;
+      const colProvider = recordProvider(value);
+      if (provider && colProvider !== provider) continue;
       list.push({
         id: value.id,
+        provider: colProvider,
         name: value.name,
         createdAt: value.createdAt || 0,
         // links to bookmarks that no longer exist (deleted in another tab) are ignored
@@ -346,26 +360,33 @@
   }
 
   /** Bookmarks AND collections from ONE storage read (opening the sidebar costs one read). */
-  async function getLibrary() {
+  async function getLibrary(provider) {
     await ensureMigrated();
     const items = await kv.getAll();
-    const bookmarks = bookmarksFromItems(items);
-    const collections = collectionsFromItems(items, new Set(bookmarks.map((b) => b.id)));
+    const allBookmarks = bookmarksFromItems(items);
+    const bookmarks = provider ? allBookmarks.filter((bm) => bm.provider === provider) : allBookmarks;
+    const collections = collectionsFromItems(items, new Set(bookmarks.map((b) => b.id)), provider);
     return { bookmarks, collections };
   }
 
   /** Creates a collection (or returns the existing one with the same name, ignoring case). */
-  function createCollection(name) {
+  function createCollection(name, provider = DEFAULT_PROVIDER) {
     return serialize(async () => {
       const clean = cleanCollectionName(name);
       const items = await kv.getAll();
       for (const [key, value] of Object.entries(items)) {
-        if (key.startsWith(COL_PREFIX) && value && String(value.name).toLowerCase() === clean.toLowerCase()) {
+        if (
+          key.startsWith(COL_PREFIX) &&
+          value &&
+          recordProvider(value) === provider &&
+          String(value.name).toLowerCase() === clean.toLowerCase()
+        ) {
           return { collection: value, existed: true };
         }
       }
       const collection = {
         id: 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        provider,
         name: clean,
         createdAt: Date.now()
       };
@@ -380,10 +401,12 @@
       const items = await kv.getAll();
       const current = items[COL_PREFIX + collectionId];
       if (!current) throw new Error('This collection no longer exists.');
+      const curProvider = recordProvider(current);
       for (const [key, value] of Object.entries(items)) {
         if (
           key.startsWith(COL_PREFIX) &&
           value.id !== collectionId &&
+          recordProvider(value) === curProvider &&
           String(value.name).toLowerCase() === clean.toLowerCase()
         ) {
           throw new Error('A collection with that name already exists.');
@@ -499,6 +522,7 @@
 
       const rec = normalizeRecord({
         id,
+        provider: recordProvider(anchorData),
         conversationId: chatId,
         conversationIds: chatId ? [chatId] : [],
         sessionId: anchorData.sessionId || null,
@@ -772,16 +796,17 @@
   // Cross-chat navigation hand-off
   // ---------------------------------------------------------------------------
 
-  async function setPendingJump(bookmarkId) {
-    await kv.set({ [PENDING_JUMP_KEY]: { bookmarkId, timestamp: Date.now() } });
+  async function setPendingJump(bookmarkId, provider = DEFAULT_PROVIDER) {
+    await kv.set({ [PENDING_JUMP_KEY]: { bookmarkId, provider, timestamp: Date.now() } });
   }
 
-  async function consumePendingJump() {
+  async function consumePendingJump(expectedProvider) {
     const pending = await kv.get(PENDING_JUMP_KEY);
     if (!pending || !pending.bookmarkId) return null;
+    if (expectedProvider && recordProvider(pending) !== expectedProvider) return null;
     await kv.remove(PENDING_JUMP_KEY);
     if (Date.now() - (pending.timestamp || 0) > 30000) return null;
-    const all = await getAllBookmarks();
+    const all = await getAllBookmarks(expectedProvider);
     return all.find((bm) => bm.id === pending.bookmarkId) || null;
   }
 

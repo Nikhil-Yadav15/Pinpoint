@@ -35,7 +35,8 @@ Pinpoint anchors directly to message IDs and navigates ChatGPT's virtual scrolle
 
 Zero-build Manifest V3 extension with modular content scripts:
 
-- `selectors.js` — Centralized ChatGPT DOM selectors and scroller lookup.
+- `selectors.js` — ChatGPT DOM adapter (loaded only on `chatgpt.com`).
+- `adapters/gemini.js` — Gemini DOM adapter (loaded only on `gemini.google.com`).
 - `storage.js` — Per-record `chrome.storage.local` store (with IndexedDB fallback), append-only links, collections, v1→v2 migration, and backup/restore.
 - `identity.js` — SPA chat identity tracker so URL/DOM transitions never misfile bookmarks.
 - `health.js` — Read-only page compatibility check.

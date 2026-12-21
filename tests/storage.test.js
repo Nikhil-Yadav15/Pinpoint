@@ -182,4 +182,57 @@ describe('storage.js', () => {
     const second = await storage.consumePendingJump();
     assert.equal(second, null);
   });
+
+  it('keeps ChatGPT and Gemini bookmarks, collections, and pending jumps isolated', async () => {
+    const { storage, store } = loadStorage({
+      // Legacy ChatGPT record with no provider field
+      'bm2:legacy_gpt': {
+        id: 'legacy_gpt',
+        conversationId: 'shared-id-1',
+        conversationIds: ['shared-id-1'],
+        selectedText: 'legacy chatgpt quote',
+        createdAt: 100
+      }
+    });
+
+    const gptSave = await storage.saveBookmark(sampleAnchor({ messageId: 'same-msg', provider: 'chatgpt' }));
+    const gemSave = await storage.saveBookmark(sampleAnchor({ messageId: 'same-msg', provider: 'gemini' }));
+    assert.notEqual(gptSave.bookmark.id, gemSave.bookmark.id);
+
+    const gptCol = await storage.createCollection('Math', 'chatgpt');
+    const gemCol = await storage.createCollection('Math', 'gemini');
+    assert.equal(gptCol.existed, false);
+    assert.equal(gemCol.existed, false);
+    assert.notEqual(gptCol.collection.id, gemCol.collection.id);
+
+    await storage.addToCollection(gptCol.collection.id, gptSave.bookmark.id);
+    await storage.addToCollection(gemCol.collection.id, gemSave.bookmark.id);
+
+    const gptLib = await storage.getLibrary('chatgpt');
+    assert.equal(gptLib.bookmarks.length, 2);
+    assert.ok(gptLib.bookmarks.every((b) => b.provider === 'chatgpt'));
+    assert.equal(gptLib.collections.length, 1);
+    assert.equal(gptLib.collections[0].id, gptCol.collection.id);
+
+    const gemLib = await storage.getLibrary('gemini');
+    assert.equal(gemLib.bookmarks.length, 1);
+    assert.equal(gemLib.bookmarks[0].provider, 'gemini');
+    assert.equal(gemLib.collections.length, 1);
+    assert.equal(gemLib.collections[0].id, gemCol.collection.id);
+
+    // Pending jump for Gemini must NOT be consumed or deleted by a ChatGPT tab
+    await storage.setPendingJump(gemSave.bookmark.id, 'gemini');
+    assert.equal(await storage.consumePendingJump('chatgpt'), null);
+    assert.ok('cgpt_pending_jump_v1' in store);
+    const consumed = await storage.consumePendingJump('gemini');
+    assert.equal(consumed.id, gemSave.bookmark.id);
+  });
+
+  it('preserves exact ChatGPT legacy bookmark ID hash when provider is omitted or chatgpt', async () => {
+    const { storage } = loadStorage();
+    const implicit = await storage.saveBookmark(sampleAnchor({ messageId: 'm-hash' }));
+    const explicit = await storage.saveBookmark(sampleAnchor({ messageId: 'm-hash', provider: 'chatgpt' }));
+    assert.equal(explicit.isDuplicate, true);
+    assert.equal(explicit.bookmark.id, implicit.bookmark.id);
+  });
 });

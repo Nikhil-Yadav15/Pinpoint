@@ -272,10 +272,10 @@
    * ChatGPT change broke something without having to remember. Writes only when something changed
    * (or at most every 10 minutes) so the check costs essentially nothing.
    */
-  async function recordResult(storage, result, version) {
+  async function recordResult(storage, result, version, stateKey = STATE_KEY) {
     let prev = {};
     try {
-      prev = (await storage.getSetting(STATE_KEY, {})) || {};
+      prev = (await storage.getSetting(stateKey, {})) || {};
     } catch {
       prev = {};
     }
@@ -303,7 +303,7 @@
     const changed = state.status !== prev.status || state.firstProblemAt !== prev.firstProblemAt;
     if (changed || result.full || now - (prev.lastRunAt || 0) > 10 * 60 * 1000) {
       try {
-        await storage.setSetting(STATE_KEY, state);
+        await storage.setSetting(stateKey, state);
       } catch {
         // status is a convenience; never let it interfere
       }
@@ -311,9 +311,9 @@
     return state;
   }
 
-  async function loadState(storage) {
+  async function loadState(storage, stateKey = STATE_KEY) {
     try {
-      return (await storage.getSetting(STATE_KEY, null)) || null;
+      return (await storage.getSetting(stateKey, null)) || null;
     } catch {
       return null;
     }

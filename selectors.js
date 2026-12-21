@@ -608,12 +608,54 @@
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   }
 
+  /**
+   * Stable identity for a mounted message (used to check that two scroll positions "see"
+   * overlapping parts of the conversation, i.e. that we did not jump over unmounted content).
+   */
+  function getMessageKey(el) {
+    const idEl =
+      el.closest('[data-chatgpt-search-message-ids]') ||
+      el.querySelector('[data-chatgpt-search-message-ids]');
+    if (idEl) return idEl.getAttribute('data-chatgpt-search-message-ids');
+    const turn = el.closest('[data-turn-key]') || el.querySelector('[data-turn-key]');
+    if (turn) return turn.getAttribute('data-turn-key');
+    return 'txt:' + (el.textContent || '').trim().slice(0, 80);
+  }
+
+  /**
+   * Builds the full chat URL for cross-chat navigation on this provider.
+   */
+  function buildChatUrl(chatId, savedPath) {
+    const targetPath =
+      savedPath && savedPath.includes('/c/' + chatId)
+        ? savedPath
+        : `/c/${chatId}`;
+    return `https://chatgpt.com${targetPath}`;
+  }
+
+  /**
+   * If two assistant nodes live inside the same turn container, returns that shared container.
+   */
+  function findSharedTurnContainer(elA, elB) {
+    const startTurn = elA && elA.closest ? elA.closest('[data-turn-key]') : null;
+    const endTurn = elB && elB.closest ? elB.closest('[data-turn-key]') : null;
+    return startTurn && startTurn === endTurn ? startTurn : null;
+  }
+
   window.CGPTBookmarkerSelectors = {
+    provider: 'chatgpt',
+    origin: 'https://chatgpt.com',
+    genericTitle: 'ChatGPT Conversation',
+    healthStateKey: 'health',
+    scrollHostQuery: '[data-mcp-app-scroll-host], [data-app-action-timeline-scroll]',
     SELECTORS,
     getConversationId,
     getUrlChatId,
     getMountedMessageIds,
     getConversationTitle,
+    getMessageKey,
+    buildChatUrl,
+    findSharedTurnContainer,
     getAllAssistantMessages,
     getRenderedAssistantMessages,
     getRenderedTurnElements,
