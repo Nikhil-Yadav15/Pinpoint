@@ -102,7 +102,8 @@
    * Builds the full chat URL for cross-chat navigation, preserving any /u/<n> account prefix.
    */
   function buildChatUrl(chatId, savedPath) {
-    if (savedPath && savedPath.includes('/app/' + chatId)) {
+    const escapedId = String(chatId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (savedPath && new RegExp(`/app/${escapedId}(?:$|/|\\?|#)`).test(savedPath)) {
       return `https://gemini.google.com${savedPath}`;
     }
     const accountPrefixMatch = (window.location.pathname || '').match(/^(\/u\/\d+)(?:\/|$)/);
@@ -215,7 +216,12 @@
 
     // Fallback to .markdown inside <model-response>
     const modelResp = element.closest('model-response');
-    if (modelResp && !element.closest('.response-footer, message-actions, .response-container-footer')) {
+    if (
+      modelResp &&
+      !element.closest(
+        '.response-footer, message-actions, .response-container-header, .response-container-footer, thinking-overlay, .table-footer, .hero-caption-row'
+      )
+    ) {
       const resolved = resolveContentRoot(modelResp);
       if (resolved && resolved.contains(element)) return resolved;
       return modelResp;

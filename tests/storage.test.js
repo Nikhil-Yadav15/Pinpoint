@@ -235,4 +235,30 @@ describe('storage.js', () => {
     assert.equal(explicit.isDuplicate, true);
     assert.equal(explicit.bookmark.id, implicit.bookmark.id);
   });
+
+  it('defaults Gemini conversation title and isolates same-named collections on import', async () => {
+    const { storage: src } = loadStorage();
+    const { bookmark: gemBm } = await src.saveBookmark(
+      sampleAnchor({ messageId: 'g-1', provider: 'gemini', conversationTitle: '' })
+    );
+    assert.equal(gemBm.conversationTitle, 'Gemini Conversation');
+    const { collection: gemCol } = await src.createCollection('Study', 'gemini');
+    await src.addToCollection(gemCol.id, gemBm.id);
+    const backup = await src.exportAll();
+
+    const { storage: dst } = loadStorage();
+    const { collection: gptCol } = await dst.createCollection('Study', 'chatgpt');
+    const res = await dst.importBookmarks(backup);
+    assert.equal(res.added, 1);
+    assert.equal(res.collectionsAdded, 1);
+
+    const gptLib = await dst.getLibrary('chatgpt');
+    const gemLib = await dst.getLibrary('gemini');
+    assert.equal(gptLib.collections.length, 1);
+    assert.equal(gptLib.collections[0].id, gptCol.id);
+    assert.equal(gptLib.collections[0].bookmarkIds.length, 0);
+    assert.equal(gemLib.collections.length, 1);
+    assert.equal(gemLib.collections[0].provider, 'gemini');
+    assert.deepEqual(Array.from(gemLib.collections[0].bookmarkIds), [gemBm.id]);
+  });
 });

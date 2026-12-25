@@ -174,6 +174,10 @@
     return raw && typeof raw.provider === 'string' && raw.provider ? raw.provider : DEFAULT_PROVIDER;
   }
 
+  function defaultTitleForProvider(provider) {
+    return provider === 'gemini' ? 'Gemini Conversation' : 'ChatGPT Conversation';
+  }
+
   /** Same passage in the same message -> same id, from any tab, any time. */
   function bookmarkIdFor(a) {
     const provider = recordProvider(a);
@@ -204,13 +208,14 @@
     );
     if (primary && !ids.includes(primary)) ids.unshift(primary);
 
+    const provider = recordProvider(raw);
     return {
       ...raw,
-      provider: recordProvider(raw),
+      provider,
       conversationId: primary,
       conversationIds: [...new Set(ids)],
       sessionId: raw.sessionId || null,
-      conversationTitle: raw.conversationTitle || 'ChatGPT Conversation',
+      conversationTitle: raw.conversationTitle || defaultTitleForProvider(provider),
       schema: 2
     };
   }
@@ -520,13 +525,14 @@
         return { bookmark: rec, isDuplicate: true };
       }
 
+      const provider = recordProvider(anchorData);
       const rec = normalizeRecord({
         id,
-        provider: recordProvider(anchorData),
+        provider,
         conversationId: chatId,
         conversationIds: chatId ? [chatId] : [],
         sessionId: anchorData.sessionId || null,
-        conversationTitle: anchorData.conversationTitle || 'ChatGPT Conversation',
+        conversationTitle: anchorData.conversationTitle || defaultTitleForProvider(provider),
         conversationPath: anchorData.conversationPath || window.location.pathname,
         messageId: anchorData.messageId || null,
         turnKey: anchorData.turnKey || null,
@@ -740,10 +746,11 @@
         ]);
         const byId = {};
         const byName = {};
+        const nameKey = (prov, colName) => `${prov}\u0000${String(colName).toLowerCase()}`;
         for (const [key, value] of Object.entries(existing)) {
           if (key.startsWith(COL_PREFIX) && value && value.id) {
             byId[value.id] = value;
-            byName[String(value.name).toLowerCase()] = value;
+            byName[nameKey(recordProvider(value), value.name)] = value;
           }
         }
 
@@ -755,18 +762,21 @@
           } catch {
             continue;
           }
-          // Same collection if it has the same id, otherwise the same name (so importing a backup
-          // into a profile that already has "DCN" merges instead of creating a second "DCN").
-          let target = (raw.id && byId[raw.id]) || byName[name.toLowerCase()];
+          const colProvider = recordProvider(raw);
+          // Same collection if it has the same id, otherwise the same name within the same provider
+          // (so importing a backup into a profile that already has "DCN" merges instead of duplicating,
+          // without mixing ChatGPT and Gemini collections).
+          let target = (raw.id && byId[raw.id]) || byName[nameKey(colProvider, name)];
           if (!target) {
             target = {
               id: typeof raw.id === 'string' && raw.id ? raw.id : 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+              provider: colProvider,
               name,
               createdAt: raw.createdAt || Date.now()
             };
             toWrite[COL_PREFIX + target.id] = target;
             byId[target.id] = target;
-            byName[name.toLowerCase()] = target;
+            byName[nameKey(colProvider, name)] = target;
             collectionsAdded++;
           }
           for (const bookmarkId of Array.isArray(raw.bookmarkIds) ? raw.bookmarkIds : []) {

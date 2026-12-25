@@ -118,7 +118,12 @@
         // Single-character escaped symbol like \{ \} \, \; \: \|
         if (!/[a-zA-Z]/.test(tex[pos])) {
           const sym = tex[pos++];
-          if (LATEX_SYMBOLS[sym]) return mathEl('mspace');
+          if (LATEX_SYMBOLS[sym]) {
+            const mspace = mathEl('mspace');
+            const widths = { ',': '0.167em', ':': '0.222em', ';': '0.278em', ' ': '0.333em' };
+            mspace.setAttribute('width', widths[sym] || '0.25em');
+            return mspace;
+          }
           return mathEl('mo', sym);
         }
         const start = pos;
@@ -127,7 +132,20 @@
 
         if (cmd === 'left' || cmd === 'right') {
           skipWs();
-          const delim = tex[pos] === '\\' ? (pos++, tex[pos++] || '') : (tex[pos++] || '');
+          let delim = '';
+          if (tex[pos] === '\\') {
+            pos++;
+            if (pos < len && /[a-zA-Z]/.test(tex[pos])) {
+              const dStart = pos;
+              while (pos < len && /[a-zA-Z]/.test(tex[pos])) pos++;
+              const dCmd = tex.slice(dStart, pos);
+              delim = LATEX_SYMBOLS[dCmd] || dCmd;
+            } else {
+              delim = tex[pos++] || '';
+            }
+          } else {
+            delim = tex[pos++] || '';
+          }
           if (delim === '.') return mathEl('mrow');
           return mathEl('mo', delim);
         }

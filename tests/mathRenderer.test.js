@@ -124,4 +124,17 @@ describe('mathRenderer.js', () => {
     assert.equal(el.childNodes[1].firstChild.tagName, 'math');
     assert.equal(el.childNodes[2].textContent, ' always.');
   });
+
+  it('parses multi-letter \\left/\\right delimiters and spacing widths properly', () => {
+    const { math } = loadMath();
+    const node = math.parseLatexMathToMathML('\\left\\lvert x \\right\\rvert \\, y', false);
+    const row = node.firstChild;
+    assert.equal(row.childNodes[0].tagName, 'mo');
+    assert.equal(row.childNodes[0].textContent, '|');
+    assert.equal(row.childNodes[1].textContent, 'x');
+    assert.equal(row.childNodes[2].tagName, 'mo');
+    assert.equal(row.childNodes[2].textContent, '|');
+    assert.equal(row.childNodes[3].tagName, 'mspace');
+    assert.equal(row.childNodes[3].getAttribute('width'), '0.167em');
+  });
 });

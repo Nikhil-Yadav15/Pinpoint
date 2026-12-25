@@ -18,12 +18,17 @@
   const STATE_KEY = 'health';
   const STATUS = { healthy: 'healthy', attention: 'attention', broken: 'broken', unknown: 'unknown' };
 
-  const HEADLINES = {
-    healthy: 'Everything the extension relies on is working on this page.',
-    attention: 'Working, but part of the page looks different from what the extension expects.',
-    broken: 'Something the extension relies on has stopped working. ChatGPT may have changed its page.',
-    unknown: 'Open a chat that contains responses to run the check.'
-  };
+  function getHeadlines(provider) {
+    const siteLabel = provider === 'gemini' ? 'Gemini' : 'ChatGPT';
+    return {
+      healthy: 'Everything the extension relies on is working on this page.',
+      attention: 'Working, but part of the page looks different from what the extension expects.',
+      broken: `Something the extension relies on has stopped working. ${siteLabel} may have changed its page.`,
+      unknown: 'Open a chat that contains responses to run the check.'
+    };
+  }
+
+  const HEADLINES = getHeadlines('chatgpt');
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
 
@@ -93,6 +98,7 @@
    */
   async function runChecks(deps, options = {}) {
     const { selectors, engine, storage, probeScrollers } = deps;
+    const siteLabel = selectors && selectors.provider === 'gemini' ? 'Gemini' : 'ChatGPT';
     const full = Boolean(options.full);
     const checks = [];
     const startedAt = Date.now();
@@ -120,7 +126,7 @@
           'messages',
           'Responses recognised',
           'fail',
-          'Messages are on the page but none is recognised as an assistant response. ChatGPT has probably changed how it marks them.'
+          `Messages are on the page but none is recognised as an assistant response. ${siteLabel} has probably changed how it marks them.`
         )
       );
     }
@@ -248,9 +254,10 @@
     else if (checks.some((c) => c.status === 'ok' && c.id !== 'chat')) status = STATUS.healthy;
     else status = STATUS.unknown;
 
+    const headlines = getHeadlines(selectors && selectors.provider);
     return {
       status,
-      headline: HEADLINES[status],
+      headline: headlines[status],
       full,
       at: Date.now(),
       tookMs: Date.now() - startedAt,
@@ -319,5 +326,5 @@
     }
   }
 
-  window.CGPTBookmarkerHealth = { STATUS, HEADLINES, runChecks, recordResult, loadState };
+  window.CGPTBookmarkerHealth = { STATUS, HEADLINES, getHeadlines, runChecks, recordResult, loadState };
 })();

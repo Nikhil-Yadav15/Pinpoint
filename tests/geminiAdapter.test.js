@@ -60,6 +60,10 @@ describe('adapters/gemini.js', () => {
       multi.buildChatUrl('abcdef1234', '/u/2/app/abcdef1234'),
       'https://gemini.google.com/u/2/app/abcdef1234'
     );
+    assert.equal(
+      multi.buildChatUrl('abc', '/u/2/app/abcdef1234'),
+      'https://gemini.google.com/u/1/app/abc'
+    );
 
     const single = loadGeminiAdapter({ pathname: '/app/99887766' });
     assert.equal(single.getUrlChatId(), '99887766');

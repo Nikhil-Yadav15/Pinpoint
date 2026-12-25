@@ -80,13 +80,13 @@
    */
   function getConversationId() {
     const path = window.location.pathname || '';
-    const match = path.match(/\/c\/([a-zA-Z0-9_-]+)/);
-    if (match && match[1]) {
-      return match[1];
-    }
     const gMatch = path.match(/\/g\/([a-zA-Z0-9_-]+)\/c\/([a-zA-Z0-9_-]+)/);
     if (gMatch && gMatch[2]) {
       return gMatch[2];
+    }
+    const match = path.match(/\/c\/([a-zA-Z0-9_-]+)/);
+    if (match && match[1]) {
+      return match[1];
     }
     return 'unsaved-root-chat';
   }
@@ -626,8 +626,9 @@
    * Builds the full chat URL for cross-chat navigation on this provider.
    */
   function buildChatUrl(chatId, savedPath) {
+    const escapedId = String(chatId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const targetPath =
-      savedPath && savedPath.includes('/c/' + chatId)
+      savedPath && new RegExp(`/c/${escapedId}(?:$|/|\\?|#)`).test(savedPath)
         ? savedPath
         : `/c/${chatId}`;
     return `https://chatgpt.com${targetPath}`;

@@ -84,6 +84,8 @@
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  const siteLabel = provider === 'gemini' ? 'Gemini' : 'ChatGPT';
+
   // UI & Runtime State
   let isExtensionEnabled = true;
   let activeSelectionRange = null;
@@ -97,6 +99,7 @@
   let storageRefreshTimer = null;
   let lastReconcileKey = '';
   let identityBusy = false;
+  let refreshSeq = 0;
 
   /**
    * Does this bookmark belong to the chat being viewed? Membership is a set of chat ids (it grows
@@ -206,6 +209,7 @@
     togglePillBtn.className = 'cgpt-bm-toggle-btn';
     togglePillBtn.setAttribute('data-cgpt-bm-ui', 'true');
     togglePillBtn.setAttribute('aria-label', 'Open Pinpoints (Alt+P) — drag to move');
+    togglePillBtn.setAttribute('aria-expanded', 'false');
     togglePillBtn.title = 'Pinpoints (Alt+P) — drag to move';
     togglePillBtn.innerHTML = `
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -271,7 +275,7 @@
         <span class="cgpt-bm-bulk-count"></span>
         <div class="cgpt-bm-bulk-actions">
           <button type="button" class="cgpt-bm-text-btn cgpt-bm-pill-btn" data-action="bulk-select-all" title="Select all bookmarks in this chat">${ICONS.checkAll}<span>Select all</span></button>
-          <button type="button" class="cgpt-bm-text-btn cgpt-bm-pill-btn cgpt-bm-text-btn-accent" data-action="bulk-assign" disabled>${ICONS.folderPlus}<span>Add to collection</span></button>
+          <button type="button" class="cgpt-bm-text-btn cgpt-bm-pill-btn cgpt-bm-text-btn-accent" data-action="bulk-assign" title="Add selected bookmarks to a collection" aria-label="Add selected bookmarks to a collection" disabled>${ICONS.folderPlus}<span>Add to…</span></button>
           <button type="button" class="cgpt-bm-icon-btn cgpt-bm-bulk-cancel-btn" data-action="bulk-cancel" aria-label="Cancel selection" title="Cancel selection">${ICONS.close}</button>
         </div>
       </div>
@@ -279,10 +283,10 @@
       <div class="cgpt-bm-off-state" aria-live="polite">
         <div class="cgpt-bm-off-icon" aria-hidden="true">${ICONS.power}</div>
         <div class="cgpt-bm-off-title">Pinpoint is turned off</div>
-        <div class="cgpt-bm-off-desc">Selection detection, automatic chat linking, and page checks are paused on ChatGPT.</div>
+        <div class="cgpt-bm-off-desc">Selection detection, automatic chat linking, and page checks are paused on ${siteLabel}.</div>
         <button type="button" class="cgpt-bm-btn cgpt-bm-btn-primary" data-action="turn-on">Turn on Pinpoint</button>
       </div>
-      <button type="button" class="cgpt-bm-health-row" data-action="health" title="Check that the extension still works with the current ChatGPT page">
+      <button type="button" class="cgpt-bm-health-row" data-action="health" title="Check that the extension still works with the current ${siteLabel} page">
         <span class="cgpt-bm-health-dot" data-status="unknown"></span>
         <span class="cgpt-bm-health-text">Page check</span>
         <span class="cgpt-bm-health-meta"></span>
@@ -382,6 +386,29 @@
     deleteColBtnEl.addEventListener('click', deleteActiveCollection);
     healthRowEl.addEventListener('click', openHealthPanel);
 
+    // Close detached floating popover when scrolling the bookmark list
+    bookmarkListEl.addEventListener(
+      'scroll',
+      () => {
+        if (floatingPopoverEl) closeFloating();
+      },
+      { passive: true }
+    );
+
+    // Update conditional fade edges and support vertical mouse wheel scrolling on collection chips
+    chipsEl.addEventListener('scroll', updateCollectionsScrollFade, { passive: true });
+    chipsEl.addEventListener(
+      'wheel',
+      (e) => {
+        if (chipsEl.scrollWidth <= chipsEl.clientWidth) return;
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+          chipsEl.scrollLeft += e.deltaY;
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
     const refreshBtn = sidebarEl.querySelector('[data-action="refresh"]');
     if (refreshBtn) {
       refreshBtn.addEventListener('click', async () => {
@@ -437,7 +464,7 @@
           (floatingPopoverEl && floatingPopoverEl.contains(e.target)) ||
           (!menuEl.hidden && menuEl.contains(e.target)) ||
           kebabBtn.contains(e.target) ||
-          (e.target.closest && e.target.closest('.cgpt-bm-collections-btn'));
+          (e.target.closest && e.target.closest('.cgpt-bm-collections-btn, [data-action="bulk-assign"]'));
         if (!insideFloating) closeFloating();
       },
       true
@@ -449,6 +476,9 @@
         e.stopPropagation();
       } else if (!panelEl.hidden) {
         closeHealthPanel();
+        e.stopPropagation();
+      } else if (bulkSelectMode) {
+        exitBulkSelectMode();
         e.stopPropagation();
       }
     });
@@ -481,7 +511,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `chatgpt-bookmarks-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `pinpoint-bookmarks-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -613,6 +643,14 @@
       if (dragging) {
         dragging = false;
         btn.classList.remove('is-dragging');
+        if (e && e.type === 'pointercancel') {
+          suppressClick = false;
+        } else {
+          // Ensure suppressClick can never get stuck if no click event follows pointerup
+          setTimeout(() => {
+            suppressClick = false;
+          }, 0);
+        }
         if (customPillPos) {
           setSetting(PILL_POS_KEY, customPillPos).catch(() => {});
         }
@@ -635,6 +673,7 @@
     window.addEventListener(
       'resize',
       () => {
+        updateCollectionsScrollFade();
         if (!customPillPos || pillResizeRaf !== null) return;
         pillResizeRaf = requestAnimationFrame(() => {
           pillResizeRaf = null;
@@ -654,11 +693,15 @@
 
   function toggleSidebar(forceState) {
     isSidebarOpen = typeof forceState === 'boolean' ? forceState : !isSidebarOpen;
+    if (rootContainer) {
+      rootContainer.classList.toggle('is-sidebar-open', isSidebarOpen);
+    }
     if (sidebarEl) {
       sidebarEl.classList.toggle('is-open', isSidebarOpen);
     }
     if (togglePillBtn) {
       togglePillBtn.classList.toggle('is-active', isSidebarOpen);
+      togglePillBtn.setAttribute('aria-expanded', String(isSidebarOpen));
     }
     if (isSidebarOpen && isExtensionEnabled) {
       refreshBookmarkList();
@@ -767,7 +810,15 @@
     activeSelectionRange = range.cloneRange();
     activeAssistantEl = resolvedAssistantEl;
 
-    const anchorRect = rawRects.length > 0 ? rawRects[rawRects.length - 1] : boundingRect;
+    const visibleRects = rawRects.filter(
+      (r) => r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth
+    );
+    const anchorRect =
+      visibleRects.length > 0
+        ? visibleRects[visibleRects.length - 1]
+        : rawRects.length > 0
+          ? rawRects[rawRects.length - 1]
+          : boundingRect;
     positionFloatingButton(anchorRect, boundingRect);
   }
 
@@ -777,19 +828,24 @@
   function positionFloatingButton(lastRect, boundingRect) {
     if (!floatingBtn) return;
 
-    const btnWidth = 104;
-    const btnHeight = 32;
+    const btnWidth = floatingBtn.offsetWidth || 116;
+    const btnHeight = floatingBtn.offsetHeight || 32;
     const margin = 8;
+    const edgePad = 12;
 
     let top = lastRect.top - btnHeight - margin;
-    if (top < 12) {
-      top = Math.min(window.innerHeight - btnHeight - 12, boundingRect.bottom + margin);
+    if (top < edgePad) {
+      top = boundingRect.bottom + margin;
     }
+    const maxTop = Math.max(edgePad, window.innerHeight - btnHeight - edgePad);
+    top = Math.max(edgePad, Math.min(maxTop, top));
 
     let left = lastRect.right - btnWidth / 2;
-    left = Math.max(12, Math.min(window.innerWidth - btnWidth - 12, left));
+    const maxLeft = Math.max(edgePad, window.innerWidth - btnWidth - edgePad);
+    left = Math.max(edgePad, Math.min(maxLeft, left));
 
-    floatingBtn.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+    floatingBtn.style.left = `${Math.round(left)}px`;
+    floatingBtn.style.top = `${Math.round(top)}px`;
     floatingBtn.classList.add('is-visible');
   }
 
@@ -1012,7 +1068,9 @@
 
   function openBulkCollectionPopover(triggerBtn) {
     if (bulkSelectionIds.size === 0) return;
+    const alreadyOpen = floatingPopoverEl && floatingPopoverEl.dataset.bulkPopover === 'true';
     closeFloating();
+    if (alreadyOpen) return;
 
     const popover = document.createElement('div');
     popover.className = 'cgpt-bm-popover';
@@ -1044,6 +1102,7 @@
 
     popover.append(title, list, newRow);
 
+    let submitting = false;
     const drawBulkRows = () => {
       list.innerHTML = '';
       const cols = libraryCache.collections;
@@ -1062,18 +1121,27 @@
         name.className = 'cgpt-bm-popover-name';
         name.textContent = col.name;
         row.appendChild(name);
-        row.addEventListener('click', () => bulkAddToCollection(col.id, col.name));
+        row.addEventListener('click', async () => {
+          if (submitting) return;
+          submitting = true;
+          await bulkAddToCollection(col.id, col.name);
+        });
         list.appendChild(row);
       }
     };
 
     const createAndBulkAdd = async () => {
+      if (submitting) return;
       const name = newInput.value;
       if (!name.trim()) return;
+      submitting = true;
+      newBtn.disabled = true;
       try {
         const { collection } = await createCollection(name, provider);
         await bulkAddToCollection(collection.id, collection.name);
       } catch (err) {
+        submitting = false;
+        newBtn.disabled = false;
         showToast(errText(err), 'warning', 4500);
       }
     };
@@ -1084,7 +1152,7 @@
     sidebarEl.appendChild(popover);
     floatingPopoverEl = popover;
 
-    // Position relative to the trigger button
+    // Position relative to the trigger button, kept inside the sidebar
     const sidebarRect = sidebarEl.getBoundingClientRect();
     const btnRect = triggerBtn.getBoundingClientRect();
     const width = popover.offsetWidth || 240;
@@ -1093,6 +1161,11 @@
     let top = btnRect.bottom - sidebarRect.top + 6;
     popover.style.left = `${left}px`;
     popover.style.top = `${top}px`;
+    const height = popover.offsetHeight;
+    if (top + height > sidebarRect.height - 8) {
+      top = Math.max(8, btnRect.top - sidebarRect.top - height - 6);
+      popover.style.top = `${top}px`;
+    }
   }
 
   async function bulkAddToCollection(collectionId, collectionName) {
@@ -1143,18 +1216,19 @@
   async function refreshBookmarkList() {
     if (!bookmarkListEl || !isExtensionEnabled) return;
 
+    const seq = ++refreshSeq;
     currentConversationId = getUrlChatId();
     let library;
     try {
       library = await getLibrary(provider);
     } catch (err) {
       console.warn('[Pinpoint] Could not read bookmarks:', err);
-      if (isExtensionEnabled) {
+      if (isExtensionEnabled && seq === refreshSeq) {
         showToast('Could not read your bookmarks: ' + errText(err), 'warning', 6000);
       }
       return;
     }
-    if (!isExtensionEnabled) return;
+    if (!isExtensionEnabled || seq !== refreshSeq) return;
     libraryCache = library;
 
     const currentChatBookmarks = library.bookmarks.filter(belongsToCurrentChat);
@@ -1225,10 +1299,19 @@
       bulkSelectBtn.hidden = inAllScope || bulkSelectMode || displayed.length === 0;
     }
 
+    // Prune deleted or out-of-chat IDs from bulk selection so counts never go stale
+    if (bulkSelectMode) {
+      const validIds = new Set(current.map((bm) => bm.id));
+      for (const id of bulkSelectionIds) {
+        if (!validIds.has(id)) bulkSelectionIds.delete(id);
+      }
+    }
+
     bookmarkListEl.innerHTML = '';
 
     if (displayed.length === 0) {
       bookmarkListEl.appendChild(buildEmptyState({ inAllScope, activeCol, searching: terms.length > 0, totalAll: all.length }));
+      if (bulkSelectMode) updateBulkBar();
       return;
     }
 
@@ -1253,6 +1336,7 @@
       fragment.appendChild(more);
     }
     bookmarkListEl.appendChild(fragment);
+    if (bulkSelectMode) updateBulkBar();
   }
 
   function buildEmptyState({ inAllScope, activeCol, searching, totalAll }) {
@@ -1462,6 +1546,10 @@
     itemEl.querySelector('.cgpt-bm-delete-btn').addEventListener('click', async (e) => {
       e.stopPropagation();
       try {
+        if (floatingPopoverEl && floatingPopoverEl.dataset.bookmarkId === bm.id) {
+          closeFloating();
+        }
+        bulkSelectionIds.delete(bm.id);
         await deleteBookmark(bm.id);
         await refreshBookmarkList();
         showToast('Bookmark removed.', 'info');
@@ -1511,6 +1599,13 @@
 
   // ---- collections bar ------------------------------------------------------------------------
 
+  function updateCollectionsScrollFade() {
+    if (!chipsEl || chipsEl.hidden) return;
+    const maxScroll = chipsEl.scrollWidth - chipsEl.clientWidth;
+    chipsEl.classList.toggle('can-scroll-left', maxScroll > 2 && chipsEl.scrollLeft > 2);
+    chipsEl.classList.toggle('can-scroll-right', maxScroll > 2 && chipsEl.scrollLeft < maxScroll - 2);
+  }
+
   function renderCollectionsBar() {
     if (!chipsEl) return;
     const inAllScope = sidebarScope === 'all';
@@ -1552,6 +1647,7 @@
       );
     }
     chipsEl.appendChild(makeChip('+ New collection', null, false, startNewCollection, 'is-new'));
+    requestAnimationFrame(updateCollectionsScrollFade);
   }
 
   function selectCollection(id) {
@@ -1604,6 +1700,11 @@
     else chipsEl.appendChild(input);
     input.focus();
     input.select();
+    try {
+      input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch {
+      // ignore
+    }
   }
 
   function startNewCollection(e) {
@@ -1748,7 +1849,10 @@
         name.textContent = col.name;
         row.append(box, name);
 
+        let rowBusy = false;
         row.addEventListener('click', async () => {
+          if (rowBusy) return;
+          rowBusy = true;
           const wasMember = isMember(col);
           try {
             if (wasMember) {
@@ -1765,15 +1869,21 @@
             showToast(errText(err), 'warning', 4500);
             await refreshBookmarkList();
             drawRows();
+          } finally {
+            rowBusy = false;
           }
         });
         list.appendChild(row);
       }
     };
 
+    let creating = false;
     const createAndAdd = async () => {
+      if (creating) return;
       const name = newInput.value;
       if (!name.trim()) return;
+      creating = true;
+      newBtn.disabled = true;
       try {
         const { collection } = await createCollection(name, provider);
         await addToCollection(collection.id, bm.id);
@@ -1783,6 +1893,9 @@
         showToast(`Added to “${collection.name}”.`, 'success', 2500);
       } catch (err) {
         showToast(errText(err), 'warning', 4500);
+      } finally {
+        creating = false;
+        newBtn.disabled = false;
       }
     };
     newBtn.addEventListener('click', createAndAdd);
@@ -1967,7 +2080,8 @@
     cardTitle.textContent = HEALTH_LABEL[status];
     const cardDesc = document.createElement('div');
     cardDesc.className = 'cgpt-bm-status-desc';
-    cardDesc.textContent = Health ? Health.HEADLINES[status] : '';
+    const headlines = Health && Health.getHeadlines ? Health.getHeadlines(provider) : Health ? Health.HEADLINES : null;
+    cardDesc.textContent = (result && result.status === status && result.headline) || (headlines ? headlines[status] : '');
     cardText.append(cardTitle, cardDesc);
     card.append(dot, cardText);
     body.appendChild(card);
@@ -2137,9 +2251,14 @@
     const DURATION_MS = 3000;
 
     function readVisibleRects() {
-      let rects = Array.from(range.getClientRects()).filter(
-        (r) => r.width > 1 && r.height > 1
-      );
+      let rects = [];
+      try {
+        rects = Array.from(range.getClientRects()).filter(
+          (r) => r.width > 1 && r.height > 1
+        );
+      } catch {
+        rects = [];
+      }
       if (rects.length === 0 && reresolve) {
         try {
           const fresh = reresolve();
@@ -2201,7 +2320,11 @@
 
     if (reresolve) {
       highlightReresolveTimer = setInterval(() => {
-        if (!range.getClientRects().length) scheduleUpdate();
+        try {
+          if (!range.getClientRects().length) scheduleUpdate();
+        } catch {
+          scheduleUpdate();
+        }
       }, 300);
     }
 
@@ -2242,6 +2365,15 @@
     }, delayMs);
   }
 
+  function onChatChanged(nextConvId) {
+    currentConversationId = nextConvId;
+    if (bulkSelectMode) exitBulkSelectMode();
+    closeFloating();
+    hideFloatingButton();
+    clearTemporaryHighlight();
+    refreshBookmarkList();
+  }
+
   // --- Keep bookmarks linked to the right chat -------------------------------------------------
   // While URL and on-screen messages agree (see identity.js), link every bookmark whose message
   // is on screen to this chat, let unlinked bookmarks adopt it, and refresh the title label.
@@ -2252,9 +2384,7 @@
       const snap = identityTracker.poll();
 
       if (snap.urlId !== currentConversationId) {
-        currentConversationId = snap.urlId;
-        hideFloatingButton();
-        refreshBookmarkList();
+        onChatChanged(snap.urlId);
       }
       if (!snap.strong) return;
 
@@ -2287,8 +2417,8 @@
     if (sidebarEl) sidebarEl.classList.toggle('is-off', off);
     if (togglePillBtn) {
       togglePillBtn.classList.toggle('is-off', off);
-      togglePillBtn.title = off ? 'Pinpoints (Off) — Alt+P' : 'Pinpoints (Alt+P)';
-      togglePillBtn.setAttribute('aria-label', off ? 'Open Pinpoints (Off, Alt+P)' : 'Open Pinpoints (Alt+P)');
+      togglePillBtn.title = off ? 'Pinpoints (Off, Alt+P) — drag to move' : 'Pinpoints (Alt+P) — drag to move';
+      togglePillBtn.setAttribute('aria-label', off ? 'Open Pinpoints (Off, Alt+P) — drag to move' : 'Open Pinpoints (Alt+P) — drag to move');
     }
     if (powerSwitchEl) {
       powerSwitchEl.setAttribute('aria-checked', String(isExtensionEnabled));
@@ -2359,6 +2489,7 @@
     }
     await refreshBookmarkList();
     if (!isExtensionEnabled) return;
+    updateHealthIndicators();
     loadHealthState(); // not awaited: the page-check summary must never delay anything
     identityTick();
   }
@@ -2429,6 +2560,7 @@
         if (!isExtensionEnabled) return;
         if (e.key === 'Escape') {
           hideFloatingButton();
+          closeFloating();
           return;
         }
         if (e.shiftKey || e.key.startsWith('Arrow')) {
@@ -2513,10 +2645,7 @@
       lastHref = window.location.href;
       const nextConvId = getUrlChatId();
       if (nextConvId !== currentConversationId) {
-        currentConversationId = nextConvId;
-        if (bulkSelectMode) exitBulkSelectMode();
-        hideFloatingButton();
-        refreshBookmarkList();
+        onChatChanged(nextConvId);
       }
     };
     if (window.navigation && typeof window.navigation.addEventListener === 'function') {
